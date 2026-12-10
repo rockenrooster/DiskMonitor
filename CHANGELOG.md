@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Add upcoming user-visible changes here before tagging a release.
+
+## 2.0.0.4 - 2026-12-10
+
 - Disk Monitor runs at the lowest CPU, disk and memory priority, so it never slows down a game or whatever else you are using; CHKDSK scans it starts run at that priority too. Folders, links and Event Viewer it opens still start at normal priority.
 
 ## 2.0.0.3 - 2026-11-16
