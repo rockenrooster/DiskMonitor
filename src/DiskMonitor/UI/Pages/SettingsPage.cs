@@ -840,7 +840,7 @@ internal sealed class SettingsPage : PageBase
         {
             try
             {
-                Process.Start(new ProcessStartInfo(address) { UseShellExecute = true })?.Dispose();
+                BackgroundPriority.Normal(() => Process.Start(new ProcessStartInfo(address) { UseShellExecute = true }))?.Dispose();
             }
             catch (System.ComponentModel.Win32Exception ex)
             {
@@ -1117,7 +1117,7 @@ internal sealed class SettingsPage : PageBase
         {
             try
             {
-                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose();
+                BackgroundPriority.Normal(() => Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }))?.Dispose();
             }
             catch (System.ComponentModel.Win32Exception ex)
             {

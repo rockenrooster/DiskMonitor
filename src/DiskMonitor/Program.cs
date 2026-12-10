@@ -16,6 +16,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // A background program, helpers included: lowest CPU, I/O and memory priority (App/BackgroundPriority.cs).
+        BackgroundPriority.Lower();
+
         // 1. Helper modes that exist since the core was written.
         if (CommandLine.Has(args, "--self-check"))
         {
@@ -157,7 +160,7 @@ internal static class Program
                 .Button(new DialogButton(Strings.ButtonClose, ButtonVariant.Primary, 0, InitialFocus: true));
             if (dialog.ShowOver(owner) == 1 && File.Exists(ErrorLog.FilePath))
             {
-                using Process? _ = Process.Start(new ProcessStartInfo(ErrorLog.FilePath) { UseShellExecute = true });
+                using Process? _ = BackgroundPriority.Normal(() => Process.Start(new ProcessStartInfo(ErrorLog.FilePath) { UseShellExecute = true }));
             }
         }
         catch (Exception ex)

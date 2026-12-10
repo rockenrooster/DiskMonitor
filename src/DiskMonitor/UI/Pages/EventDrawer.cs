@@ -372,7 +372,7 @@ internal static class EventViewer
         string arguments = $"/c:\"{item.Log}\" /f:\"*[System[EventRecordID={item.RecordId}]]\"";
         try
         {
-            using System.Diagnostics.Process? _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("eventvwr.exe", arguments) { UseShellExecute = true });
+            using System.Diagnostics.Process? _ = BackgroundPriority.Normal(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("eventvwr.exe", arguments) { UseShellExecute = true }));
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
