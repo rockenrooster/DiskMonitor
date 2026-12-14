@@ -1,7 +1,22 @@
-# Disk Monitor
-
 <p align="center">
   <img src="src/DiskMonitor/Assets/DiskMonitor.png" alt="Disk Monitor logo" width="96">
+</p>
+
+<h1 align="center">Disk Monitor</h1>
+
+<p align="center">
+  <b>Know when a disk is in trouble, in plain language.</b><br>
+  A small Windows app that watches the event logs and each drive's health, alerts you, and runs CHKDSK for you.
+</p>
+
+<p align="center">
+  <a href="https://github.com/rockenrooster/DiskMonitor/releases/latest"><img alt="Download the latest release" src="https://img.shields.io/github/v/release/rockenrooster/DiskMonitor?label=download&color=3a86ff"></a>
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0aa5c8">
+  <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-7a5cff">
+</p>
+
+<p align="center">
+  <img src="docs/screens/overview.png" width="860" alt="Disk Monitor's Overview page">
 </p>
 
 Disk Monitor watches the disks of a Windows PC and tells you, in plain language, when something goes
@@ -11,16 +26,37 @@ notification that leads straight to the event or to a scan of the affected volum
 notification area, starts with Windows if you want it to, runs CHKDSK for you without a command prompt,
 and updates itself from signed releases.
 
+## Download
+
+Get the latest build from [GitHub Releases](https://github.com/rockenrooster/DiskMonitor/releases/latest).
+
+- `DiskMonitor-Setup.exe`: the installer (recommended). Installing needs administrator rights.
+- `DiskMonitor.exe`: the portable executable, one file.
+
+Windows 10 22H2 or Windows 11, x64, with the
+[.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) installed. The
+installer checks for it and stops, changing nothing, when it is missing.
+
+> Windows may say "Windows protected your PC" the first time, because the files are not signed with a paid
+> certificate. Click **More info**, then **Run anyway**.
+
 ## Screenshots
 
-![Overview](docs/screens/overview.png)
-
-![Events with the detail drawer](docs/screens/events-drawer.png)
-
-![Drives](docs/screens/drives.png)
+<table>
+  <tr>
+    <td><img src="docs/screens/events-drawer.png" alt="Events with the detail drawer"></td>
+    <td><img src="docs/screens/drives.png" alt="Drives and their health"></td>
+  </tr>
+  <tr>
+    <td align="center">Events, with the detail drawer</td>
+    <td align="center">Drives and their health</td>
+  </tr>
+</table>
 
 The screenshots are rendered from demo data with `--render-screens`, so nothing in them describes a real
-machine.
+machine. The interface follows the design system Disk Monitor shares with
+[MediaVerifier](https://github.com/rockenrooster/MediaVerifier): custom-painted components in dark, light and
+high contrast themes, at any display scale.
 
 ## Features
 
@@ -39,7 +75,8 @@ machine.
   routine scans of fixed NTFS volumes on a schedule, and optional prompt-free scans through a registered
   task.
 - **Notification-area app**: the icon shows the current state with a severity shape; the window is
-  created only when you open it.
+  created only when you open it. It runs at the lowest CPU, disk and memory priority, so it never slows a
+  game.
 - **Start with Windows**, optionally straight into the notification area.
 - **Recommended next steps**, a drive health page, a summary of what happened while it was not running,
   CSV export, and a self-check for troubleshooting.
@@ -58,24 +95,6 @@ machine.
 Each kind of event can be moved to another tier or turned off in Settings › Rules; the change applies
 at once to the whole history and can be reset.
 
-## Download
-
-Get the latest build from [GitHub Releases](https://github.com/rockenrooster/DiskMonitor/releases).
-
-- `DiskMonitor-Setup.exe`: the installer (recommended). Installing needs administrator rights.
-- `DiskMonitor.exe`: the portable executable, one file.
-
-Windows 10 22H2 or Windows 11, x64, with the
-[.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) installed. The
-installer checks for it and stops, changing nothing, when it is missing.
-
-## Design
-
-The interface follows the design system Disk Monitor shares with MediaVerifier: custom-painted
-components from one set of tokens, in dark, light and high contrast themes, at any display scale.
-
-![Overview](docs/screens/overview.png)
-
 ## Privileges
 
 Disk Monitor runs as a standard user. It asks for administrator approval only for:
@@ -86,7 +105,8 @@ Disk Monitor runs as a standard user. It asks for administrator approval only fo
   read-only scans start without a prompt. Repairs always ask.
 - **Installing** and installing updates.
 
-## Build from source
+<details>
+<summary><b>Build from source</b></summary>
 
 Requirements: Windows x64, the .NET 10 SDK, and Inno Setup 6 only to build the installer locally.
 
@@ -110,7 +130,10 @@ Build the single-file executable (and the installer, when Inno Setup is installe
 .\build.ps1 -NoIncrement
 ```
 
-## Release notes for maintainers
+</details>
+
+<details>
+<summary><b>Release notes for maintainers</b></summary>
 
 ```powershell
 .\release.ps1 -Version X.Y.Z.W
@@ -120,6 +143,8 @@ Build the single-file executable (and the installer, when Inno Setup is installe
 tags and pushes the tag; the release workflow builds and uploads the assets. The update manifest is
 signed with the repository secret `DISKMONITOR_UPDATE_SIGNING_PRIVATE_KEY_PEM`; to sign a local build,
 set `DISKMONITOR_UPDATE_SIGNING_PRIVATE_KEY_PEM_FILE` to the key file's path.
+
+</details>
 
 ## Known limits
 
