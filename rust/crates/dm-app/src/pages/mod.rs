@@ -1,6 +1,7 @@
 //! Pages and what they share: refresh reasons, navigation arguments, the page base, the detail
 //! drawer and the target card (C# PageBase.cs and PageParts.cs).
 
+pub mod drives;
 pub mod overview;
 
 use std::cell::{Cell, RefCell};
@@ -147,6 +148,7 @@ pub fn title_for(key: &str) -> &'static str {
 pub fn create(key: &'static str, services: &Arc<AppServices>, nav: &Nav, parent: HWND) -> Rc<dyn Page> {
     match key {
         "Overview" => overview::OverviewPage::create(services, nav, parent),
+        "Drives" => drives::DrivesPage::create(services, nav, parent),
         _ => PlaceholderPage::create(services, nav, key, parent),
     }
 }

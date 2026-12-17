@@ -533,3 +533,61 @@ impl KitControl for SplitButton {
         self.kit.tooltip.borrow().clone()
     }
 }
+
+/// An inline link: Caption in Accent, underlined on hover and focus; Enter or a click follows it.
+pub struct Link {
+    kit: Kit,
+    text: RefCell<String>,
+    pub role: Cell<FontRole>,
+    pub on_click: Handler,
+}
+
+impl Link {
+    pub fn new() -> Rc<Link> {
+        let link = Rc::new(Link { kit: Kit::interactive(), text: RefCell::new(String::new()), role: Cell::new(FontRole::Caption), on_click: Handler::default() });
+        link.kit.set_backdrop(crate::kit::control::surface);
+        link
+    }
+
+    pub fn text(&self) -> String {
+        self.text.borrow().clone()
+    }
+
+    pub fn set_text(&self, text: &str) {
+        *self.text.borrow_mut() = text.to_string();
+        self.kit.invalidate();
+    }
+}
+
+impl KitControl for Link {
+    fn kit(&self) -> &Kit {
+        &self.kit
+    }
+
+    fn paint(&self, g: &mut Graphics) {
+        let k = &self.kit;
+        let t = k.t();
+        let role = self.role.get();
+        let font = k.font(role);
+        let color = if k.show_hover() { t.accent_hover } else { t.accent };
+        let text = self.text.borrow();
+        let (width, height) = (k.width(), k.height());
+        draw::text_max(g, &text, &font, 0.0, height as f32 / 2.0, color, width);
+        if k.show_hover() || k.show_focus() {
+            let y = (height as f32 / 2.0 + k.sf(if role == FontRole::Caption { 7.0 } else { 9.0 })).floor() + k.sf(0.5);
+            draw::line(g, color, k.sc(), 0.0, y, (width as f32).min(draw::text_width(&text, &font) as f32), y);
+        }
+    }
+
+    fn on_click(&self) {
+        self.on_click.fire();
+    }
+
+    fn cursor(&self, _x: i32, _y: i32) -> Option<windows_sys::core::PCWSTR> {
+        Some(windows_sys::Win32::UI::WindowsAndMessaging::IDC_HAND)
+    }
+
+    fn focus_ring_visible(&self) -> bool {
+        false
+    }
+}
