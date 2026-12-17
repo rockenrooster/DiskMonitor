@@ -1,5 +1,6 @@
 //! Drawing and window plumbing shared by every screen.
 
+pub mod clipboard;
 pub mod draw;
 pub mod gdip;
 pub mod icon_art;

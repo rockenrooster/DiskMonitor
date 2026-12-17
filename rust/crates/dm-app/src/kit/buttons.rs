@@ -373,6 +373,10 @@ impl SplitButton {
         self.kit.request_parent_layout();
     }
 
+    pub fn text(&self) -> String {
+        self.text.borrow().clone()
+    }
+
     pub fn set_icon(&self, icon: Option<IconName>) {
         self.icon.set(icon);
         self.kit.invalidate();

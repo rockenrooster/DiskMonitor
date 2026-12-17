@@ -187,7 +187,7 @@ fn popup_menu(dpi: u32) -> Bitmap {
     let size = theme::s(dpi, 420);
     let canvas = Bitmap::new(size, size, PIXEL_FORMAT_32BPP_ARGB);
     {
-        let mut g = canvas.graphics();
+        let g = canvas.graphics();
         g.clear(theme::tokens().bg);
         let entries = vec![
             MenuEntry::item(strings::ROW_DETAILS, || {}).icon(IconName::Info).shortcut(strings::SHORTCUT_ENTER),
@@ -270,7 +270,9 @@ pub fn capture_tree(root: HWND) -> Bitmap {
 }
 
 fn render(hwnd: HWND, offset: (i32, i32), canvas: &mut [u32], canvas_width: i32, canvas_height: i32) {
-    let (w, h) = win::client_size(hwnd);
+    // The whole window: a native child's scroll bar lies outside its client area.
+    let b = win::bounds(hwnd);
+    let (w, h) = (b.right - b.left, b.bottom - b.top);
     if w <= 0 || h <= 0 {
         return;
     }

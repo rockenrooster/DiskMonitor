@@ -1,6 +1,7 @@
 //! Pages and what they share: refresh reasons, navigation arguments, the page base, the detail
 //! drawer and the target card (C# PageBase.cs and PageParts.cs).
 
+pub mod check_disk;
 pub mod drives;
 pub mod overview;
 
@@ -149,6 +150,7 @@ pub fn create(key: &'static str, services: &Arc<AppServices>, nav: &Nav, parent:
     match key {
         "Overview" => overview::OverviewPage::create(services, nav, parent),
         "Drives" => drives::DrivesPage::create(services, nav, parent),
+        "CheckDisk" => check_disk::CheckDiskPage::create(services, nav, parent),
         _ => PlaceholderPage::create(services, nav, key, parent),
     }
 }
