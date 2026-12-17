@@ -78,6 +78,7 @@ jobs:
 
       - name: Upgrade from the C# release
         shell: pwsh
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -85,12 +86,18 @@ jobs:
           gh release download v2.0.0.4 --repo rockenrooster/DiskMonitor --pattern DiskMonitor-Setup.exe --dir $old
           $data = Join-Path $env:LOCALAPPDATA "DiskMonitor"
           New-Item -ItemType Directory -Path $data -Force | Out-Null
+          # Start-Process -Wait would also wait for the app each installer starts; wait for the installer only.
+          function Invoke-Installer([string]$Path, [string[]]$Arguments) {
+            $process = Start-Process $Path -ArgumentList $Arguments -PassThru
+            $process.WaitForExit()
+            $process.ExitCode
+          }
           # Non-default values the upgrade must keep.
           Set-Content (Join-Path $data "settings.json") -Value '{"Theme":"Dark","HistoryDays":90,"CloseToTray":false}' -Encoding utf8NoBOM
 
           $exe = Join-Path $env:ProgramFiles "DiskMonitor\DiskMonitor.exe"
-          $p = Start-Process (Join-Path $old "DiskMonitor-Setup.exe") -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "The C# installer failed ($($p.ExitCode))" }
+          $code = Invoke-Installer (Join-Path $old "DiskMonitor-Setup.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+          if ($code -ne 0) { throw "The C# installer failed ($code)" }
           $before = (Get-Item $exe).VersionInfo.FileVersion
           "Installed C# build: $before"
           if ($before -ne "2.0.0.4") { throw "Expected the C# 2.0.0.4 build, found $before" }
@@ -98,8 +105,8 @@ jobs:
 
           # The C# updater runs the new installer with these arguments.
           $new = Join-Path $env:RUNNER_TEMP "installer\DiskMonitor-Setup.exe"
-          $p = Start-Process $new -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS") -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "The Rust installer failed ($($p.ExitCode))" }
+          $code = Invoke-Installer $new @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
+          if ($code -ne 0) { throw "The Rust installer failed ($code)" }
           $version = (Get-Content rust\VERSION -Raw).Trim()
           $after = (Get-Item $exe).VersionInfo.FileVersion
           "Installed after the upgrade: $after"
@@ -111,12 +118,15 @@ jobs:
           "Settings kept: Theme $($settings.Theme), HistoryDays $($settings.HistoryDays), CloseToTray $($settings.CloseToTray)"
 
           $report = Join-Path $env:RUNNER_TEMP "selfcheck-installed.txt"
-          Start-Process $exe -ArgumentList @("--self-check", "--output", "`"$report`"") -Wait -NoNewWindow
+          $check = Start-Process $exe -ArgumentList @("--self-check", "--output", "`"$report`"") -PassThru -NoNewWindow
+          $check.WaitForExit()
           if (-not (Select-String -Path $report -Pattern "Disk Monitor self-check" -Quiet)) { throw "The installed executable did not start" }
 
           # Uninstall removes the program and what it registered.
-          $p = Start-Process (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
-          Start-Sleep -Seconds 3
+          $code = Invoke-Installer (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+          # The uninstaller hands over to a copy of itself in the temporary folder and returns at once.
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
           if (Test-Path $exe) { throw "Uninstall left DiskMonitor.exe behind" }
           $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name DiskMonitor -ErrorAction SilentlyContinue
           if ($run) { throw "Uninstall left the Run value behind" }

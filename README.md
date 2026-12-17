@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/rockenrooster/DiskMonitor/releases/latest"><img alt="Download the latest release" src="https://img.shields.io/github/v/release/rockenrooster/DiskMonitor?label=download&color=3a86ff"></a>
   <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0aa5c8">
-  <img alt=".NET 10" src="https://img.shields.io/badge/.NET-10-7a5cff">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-native-7a5cff">
 </p>
 
 <p align="center">
@@ -33,9 +33,8 @@ Get the latest build from [GitHub Releases](https://github.com/rockenrooster/Dis
 - `DiskMonitor-Setup.exe`: the installer (recommended). Installing needs administrator rights.
 - `DiskMonitor.exe`: the portable executable, one file.
 
-Windows 10 22H2 or Windows 11, x64, with the
-[.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) installed. The
-installer checks for it and stops, changing nothing, when it is missing.
+Windows 10 22H2 or Windows 11, x64. Nothing else to install: Disk Monitor is a native Rust program of
+under 2 MB. Version 2.0 (C#) updates itself to it and keeps its settings.
 
 > Windows may say "Windows protected your PC" the first time, because the files are not signed with a paid
 > certificate. Click **More info**, then **Run anyway**.
@@ -82,6 +81,8 @@ high contrast themes, at any display scale.
   CSV export, and a self-check for troubleshooting.
 - **Signed updates** from GitHub Releases: the manifest signature, then the installer's size and SHA-256
   are verified before anything is installed.
+- **Light on the PC**: in the notification area it uses about 2 MB of private memory and no CPU while
+  nothing happens; the window opens in about 0.2 s.
 
 ## How it decides severity
 
@@ -108,23 +109,32 @@ Disk Monitor runs as a standard user. It asks for administrator approval only fo
 <details>
 <summary><b>Build from source</b></summary>
 
-Requirements: Windows x64, the .NET 10 SDK, and Inno Setup 6 only to build the installer locally.
+Requirements: Windows x64, Rust (the toolchain in `rust/rust-toolchain.toml` installs itself through
+rustup), and Inno Setup 6 only to build the installer locally. Run cargo from `rust\`: it reads the
+static C runtime setting from `rust\.cargo\config.toml` there.
 
 ```powershell
-dotnet build DiskMonitor.sln
+cd rust; cargo test -p dm-core; cargo build -p dm-app
+```
+
+Try it beside an installed copy: a development instance has its own data folder, never registers with
+Windows and never checks for updates by itself.
+
+```powershell
+$env:DISKMONITOR_DEV = "test"; .\target\debug\DiskMonitor.exe
+```
+
+Check what Disk Monitor can see on this PC, or render every screen from demo data:
+
+```powershell
+.\target\debug\DiskMonitor.exe --self-check
 ```
 
 ```powershell
-dotnet run --project src/DiskMonitor
+.\target\debug\DiskMonitor.exe --render-screens screens
 ```
 
-Check what Disk Monitor can see on this PC:
-
-```powershell
-.\src\DiskMonitor\bin\Debug\net10.0-windows\win-x64\DiskMonitor.exe --self-check
-```
-
-Build the single-file executable (and the installer, when Inno Setup is installed) into `artifacts\`:
+Build the executable (and the installer, when Inno Setup is installed) into `artifacts\`:
 
 ```powershell
 .\build.ps1 -NoIncrement
