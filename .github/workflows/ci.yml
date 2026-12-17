@@ -138,11 +138,13 @@ jobs:
           Start-Sleep -Seconds 5
 
           # Uninstall removes the program and what it registered.
-          $code = Invoke-Installer (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+          $uninstallLog = Join-Path $env:RUNNER_TEMP "uninstall.log"
+          $code = Invoke-Installer (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$uninstallLog`"")
           # The uninstaller hands over to a copy of itself in the temporary folder and returns at once.
           $deadline = (Get-Date).AddSeconds(60)
           while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-          if (Test-Path $exe) { Show-State; throw "Uninstall left DiskMonitor.exe behind" }
+          if (Test-Path $uninstallLog) { "--- uninstall.log"; Get-Content $uninstallLog }
+          if (Test-Path $exe) { Show-State; Get-Process | Where-Object { $_.Name -like "_iu*" -or $_.Name -like "unins*" } | ForEach-Object { "uninstaller still running: $($_.Name) $($_.Id)" }; throw "Uninstall left DiskMonitor.exe behind" }
           $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name DiskMonitor -ErrorAction SilentlyContinue
           if ($run) { throw "Uninstall left the Run value behind" }
           "Upgrade and uninstall verified"
