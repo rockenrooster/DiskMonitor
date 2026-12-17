@@ -1,5 +1,9 @@
 //! Physical disks and volumes: what they are, how healthy they are, and their history.
 
+pub mod monitor;
+pub mod native;
+pub mod scanner;
+
 use crate::strings;
 use crate::time::UtcTime;
 
