@@ -256,6 +256,13 @@ impl Kit {
         }
     }
 
+    /// Re-arms the hover notification, so the tooltip can show again (ResetMouseEventArgs).
+    pub fn reset_hover(&self) {
+        let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_HOVER, hwndTrack: self.hwnd.get(), dwHoverTime: windows_sys::Win32::UI::Controls::HOVER_DEFAULT };
+        unsafe { TrackMouseEvent(&mut track) };
+        self.tracking.set(true);
+    }
+
     /// Asks the parent to lay out again (a size that follows content changed).
     pub fn request_parent_layout(&self) {
         let parent = win::parent(self.hwnd.get());

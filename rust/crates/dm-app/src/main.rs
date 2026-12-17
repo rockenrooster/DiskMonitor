@@ -3,13 +3,16 @@
 
 #![windows_subsystem = "windows"]
 
+mod app;
 mod kit;
+mod pages;
+mod shell;
 mod ui;
 
 use dm_core::chkdsk::{helper, task};
-use dm_core::notify::shell;
+use dm_core::notify::shell as shell_registration;
 use dm_core::settings::AppSettings;
-use dm_core::{cli, errlog, paths, priority, startup};
+use dm_core::{cli, errlog, priority, startup};
 
 fn main() {
     // A background program, helpers included: lowest CPU, I/O and memory priority.
@@ -52,9 +55,9 @@ fn run(args: &[String]) -> i32 {
         return 0;
     }
     if cli::has(args, "--unregister-shell") {
-        shell::remove();
+        shell_registration::remove();
         return 0;
     }
-    let _ = paths::data_dir();
-    0
+    // 3. Normal mode.
+    app::run(args)
 }

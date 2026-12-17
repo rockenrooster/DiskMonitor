@@ -41,6 +41,7 @@ pub struct AppServices {
     is_window_active: Arc<Mutex<Option<WindowActive>>>,
     /// Called on the UI thread when a scan the user is watching finishes (an in-app toast).
     watched_scan_finished: Arc<Mutex<Option<ScanFinished>>>,
+    settings_changed: Mutex<Vec<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl AppServices {
@@ -74,6 +75,7 @@ impl AppServices {
             started: AtomicBool::new(false),
             is_window_active: Arc::new(Mutex::new(None)),
             watched_scan_finished: Arc::new(Mutex::new(None)),
+            settings_changed: Mutex::new(Vec::new()),
         });
 
         let on_new_event = {
@@ -179,10 +181,18 @@ impl AppServices {
         });
     }
 
-    /// Persists settings. Demo mode never writes. (The UI tells its pages itself.)
+    /// Called after settings are saved (C#'s SettingsChanged).
+    pub fn on_settings_changed(&self, callback: impl Fn() + Send + Sync + 'static) {
+        self.settings_changed.lock().unwrap_or_else(|e| e.into_inner()).push(Box::new(callback));
+    }
+
+    /// Persists settings and tells the UI. Demo mode never writes.
     pub fn save_settings(&self) {
         if !self.demo_mode {
             self.settings().try_save();
+        }
+        for callback in self.settings_changed.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            callback();
         }
     }
 

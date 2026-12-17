@@ -101,6 +101,16 @@ impl ToastPopup {
         });
     }
 
+    /// Closes at once, without the fade or `on_finished` (the shell dropped it).
+    pub fn close(&self) {
+        win::stop_animation(self.key());
+        win::destroy(self.popup.hwnd());
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.popup.visible()
+    }
+
     pub fn dismiss(&self) {
         if self.fade_out_at.get() == u64::MAX {
             self.fade_out_at.set(win::now_ms());
