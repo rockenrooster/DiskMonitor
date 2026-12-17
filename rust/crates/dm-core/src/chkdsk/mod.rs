@@ -1,8 +1,10 @@
 //! CHKDSK: running it (elevated, through a helper), reading its progress, and proactive scans.
 
 pub mod helper;
+pub mod proactive;
 pub mod progress;
 pub mod runner;
+pub mod service;
 pub mod task;
 
 use std::sync::atomic::{AtomicBool, Ordering};

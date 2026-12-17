@@ -11,6 +11,7 @@ pub mod events;
 pub mod format;
 pub mod ipc;
 pub mod json;
+pub mod notify;
 pub mod paths;
 pub mod priority;
 pub mod settings;
