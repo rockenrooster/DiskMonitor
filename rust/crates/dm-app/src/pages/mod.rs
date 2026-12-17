@@ -1,6 +1,8 @@
 //! Pages and what they share: refresh reasons, navigation arguments, the page base, the detail
 //! drawer and the target card (C# PageBase.cs and PageParts.cs).
 
+pub mod overview;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -143,7 +145,25 @@ pub fn title_for(key: &str) -> &'static str {
 
 /// Creates a page's window (hidden) under `parent`, the shell's viewport.
 pub fn create(key: &'static str, services: &Arc<AppServices>, nav: &Nav, parent: HWND) -> Rc<dyn Page> {
-    PlaceholderPage::create(services, nav, key, parent)
+    match key {
+        "Overview" => overview::OverviewPage::create(services, nav, parent),
+        _ => PlaceholderPage::create(services, nav, key, parent),
+    }
+}
+
+/// Opens a link, setting or folder through the shell, at normal priority (the user sees it).
+pub fn open(target: &str) {
+    if let Err(error) = dm_core::priority::normal(|| dm_core::win::shell::shell_execute(target, None, None)) {
+        dm_core::errlog::write("Open", &error.to_string());
+    }
+}
+
+/// Repaints a window and everything inside it (C#'s Invalidate(true)).
+pub fn invalidate_all(hwnd: HWND) {
+    use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_INVALIDATE, RedrawWindow};
+    if !hwnd.is_null() {
+        unsafe { RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN) };
+    }
 }
 
 /// A page that is not built yet: shows its title and a line saying so.
@@ -369,6 +389,12 @@ impl TargetCard {
     pub fn set_title(&self, title: Option<&str>) {
         *self.title.borrow_mut() = title.map(String::from);
         self.kit.invalidate();
+    }
+
+    /// The colour behind the card's content (tiles take the Hover fill on hover).
+    pub fn surface_color(&self) -> crate::ui::gdip::Color {
+        let t = self.kit.t();
+        if self.has_whole_card_action() && self.kit.show_hover() && self.is_tile.get() { t.hover } else { t.surface }
     }
 
     pub fn hover_target(&self) -> i32 {

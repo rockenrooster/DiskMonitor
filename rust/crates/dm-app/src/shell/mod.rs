@@ -146,6 +146,21 @@ struct WindowHandler(Rc<MainWindow>);
 impl MainWindow {
     /// Creates the window, hidden, on `initial_page`. Show it with [`MainWindow::show`].
     pub fn create(services: &Arc<AppServices>, initial_page: &str) -> Rc<MainWindow> {
+        Self::build(services, initial_page, None)
+    }
+
+    /// A borderless window that is never shown, with a given client size (the render harness).
+    pub fn create_offscreen(services: &Arc<AppServices>, initial_page: &str, width: i32, height: i32) -> Rc<MainWindow> {
+        Self::build(services, initial_page, Some((width, height)))
+    }
+
+    /// Resizes the client area of an off-screen window.
+    pub fn set_client_size(&self, width: i32, height: i32) {
+        win::set_bounds(self.hwnd(), -30000, -30000, width, height);
+        self.layout_root();
+    }
+
+    fn build(services: &Arc<AppServices>, initial_page: &str, offscreen: Option<(i32, i32)>) -> Rc<MainWindow> {
         let window = Rc::new(MainWindow {
             hwnd: Cell::new(std::ptr::null_mut()),
             services: services.clone(),
@@ -166,10 +181,15 @@ impl MainWindow {
         CURRENT.with(|c| *c.borrow_mut() = Rc::downgrade(&window));
         let title = strings::window_title(&services.updates.current_version().to_string());
         let handler: Rc<dyn Wnd> = Rc::new(WindowHandler(window.clone()));
-        let hwnd = win::create(win::WINDOW_CLASS, 0, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, std::ptr::null_mut(), CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, &title, handler);
+        let hwnd = match offscreen {
+            Some((w, h)) => win::create(win::WINDOW_CLASS, WS_EX_TOOLWINDOW, WS_POPUP | WS_CLIPCHILDREN, std::ptr::null_mut(), -30000, -30000, w, h, &title, handler),
+            None => win::create(win::WINDOW_CLASS, 0, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, std::ptr::null_mut(), CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, &title, handler),
+        };
         window.hwnd.set(hwnd);
-        theme::apply_window_chrome(hwnd);
-        window.restore_window_bounds();
+        if offscreen.is_none() {
+            theme::apply_window_chrome(hwnd);
+            window.restore_window_bounds();
+        }
         let root = ShellRoot::create(&window, services, hwnd);
         *window.root.borrow_mut() = Some(root);
         window.layout_root();

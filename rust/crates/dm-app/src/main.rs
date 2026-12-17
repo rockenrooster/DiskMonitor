@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod diag;
 mod kit;
 mod pages;
 mod shell;
@@ -46,6 +47,9 @@ fn run(args: &[String]) -> i32 {
         ui::gdip::startup();
         let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
         return if ui::icon_art::save_ico(&path).is_ok() { 0 } else { 1 };
+    }
+    if cli::has(args, diag::SWITCH) {
+        return diag::run(args);
     }
     if cli::has(args, "--register-startup") {
         return if startup::set_enabled(true, AppSettings::load().start_minimized) { 0 } else { 1 };

@@ -161,6 +161,11 @@ impl KitMenu {
         menu
     }
 
+    /// A menu that is never shown, for composing its image (the render harness).
+    pub fn preview(entries: Vec<MenuEntry>, dpi: u32) -> Rc<KitMenu> {
+        KitMenu::new(entries, dpi, None)
+    }
+
     /// Shows a menu at a screen point (its top-left), kept on screen.
     pub fn show_at(entries: Vec<MenuEntry>, x: i32, y: i32, dpi: u32, owner: HWND, above: bool) -> Rc<KitMenu> {
         let menu = KitMenu::new(entries, dpi, None);
