@@ -49,6 +49,9 @@ fn page_screens() -> Vec<PageScreen> {
     vec![
         screen("overview", "Overview", 1280, None, None),
         screen("events", "Events", 1280, None, None),
+        screen("events-drawer", "Events", 1280, Some(|_| crate::pages::events::with_page(|p| p.preview_drawer())), None),
+        screen("events-selection", "Events", 1280, Some(|_| crate::pages::events::with_page(|p| p.preview_selection(3))), None),
+        screen("events-empty-filters", "Events", 1280, Some(|_| crate::pages::events::with_page(|p| p.preview_no_match())), None),
         screen("events-50k", "Events", 1280, None, Some(|s| demo::many_events(s, 50_000, 50_000))),
         screen("drives", "Drives", 1280, None, None),
         screen("checkdisk", "CheckDisk", 1280, None, None),

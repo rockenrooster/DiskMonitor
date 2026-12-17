@@ -2,6 +2,7 @@
 
 pub mod clipboard;
 pub mod draw;
+pub mod file_dialog;
 pub mod gdip;
 pub mod icon_art;
 pub mod icons;

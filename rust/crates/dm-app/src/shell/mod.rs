@@ -415,6 +415,14 @@ impl MainWindow {
             return false;
         }
         let text_box = focused_is_edit();
+        if let Some(page) = self.current_page() {
+            let page_hwnd = page.base().kit.hwnd();
+            let focused = win::focused();
+            let inside = !focused.is_null() && (focused == page_hwnd || unsafe { IsChild(page_hwnd, focused) } != 0);
+            if inside && page.process_key(key, ctrl, shift) {
+                return true;
+            }
+        }
         match (ctrl, shift, key) {
             (true, false, k) if (0x31..=0x34).contains(&k) => {
                 self.show_page(PAGE_ORDER[(k - 0x31) as usize]);

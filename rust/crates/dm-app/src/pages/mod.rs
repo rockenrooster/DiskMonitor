@@ -3,6 +3,8 @@
 
 pub mod check_disk;
 pub mod drives;
+pub mod event_drawer;
+pub mod events;
 pub mod overview;
 
 use std::cell::{Cell, RefCell};
@@ -133,6 +135,10 @@ pub trait Page {
     }
     /// Applies a navigation argument after the page is shown.
     fn navigate(&self, _argument: NavArg) {}
+    /// The page's own shortcuts, while the focus is inside it (before the window's). True when handled.
+    fn process_key(&self, _vk: u16, _ctrl: bool, _shift: bool) -> bool {
+        false
+    }
 }
 
 pub fn title_for(key: &str) -> &'static str {
@@ -150,6 +156,7 @@ pub fn create(key: &'static str, services: &Arc<AppServices>, nav: &Nav, parent:
     match key {
         "Overview" => overview::OverviewPage::create(services, nav, parent),
         "Drives" => drives::DrivesPage::create(services, nav, parent),
+        "Events" => events::EventsPage::create(services, nav, parent),
         "CheckDisk" => check_disk::CheckDiskPage::create(services, nav, parent),
         _ => PlaceholderPage::create(services, nav, key, parent),
     }

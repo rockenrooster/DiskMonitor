@@ -200,6 +200,8 @@ pub struct VirtualList {
     pub on_scrolled: Handler,
     /// The keyboard focus moved without changing the selection.
     pub on_focus_moved: Handler,
+    /// The pointer left the list.
+    pub on_mouse_left: Handler,
 }
 
 impl VirtualList {
@@ -229,6 +231,7 @@ impl VirtualList {
             on_escape: Handler::default(),
             on_scrolled: Handler::default(),
             on_focus_moved: Handler::default(),
+            on_mouse_left: Handler::default(),
         });
         list.kit.set_tab_stop(true);
         list.kit.set_backdrop(surface);
@@ -587,6 +590,7 @@ impl KitControl for VirtualList {
             self.hover.set(-1);
             self.kit.invalidate();
         }
+        self.on_mouse_left.fire();
     }
 
     fn on_mouse_down(&self, x: i32, y: i32) {
