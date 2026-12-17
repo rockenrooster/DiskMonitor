@@ -6,6 +6,7 @@ pub mod drives;
 pub mod event_drawer;
 pub mod events;
 pub mod overview;
+pub mod settings;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -158,6 +159,7 @@ pub fn create(key: &'static str, services: &Arc<AppServices>, nav: &Nav, parent:
         "Drives" => drives::DrivesPage::create(services, nav, parent),
         "Events" => events::EventsPage::create(services, nav, parent),
         "CheckDisk" => check_disk::CheckDiskPage::create(services, nav, parent),
+        "Settings" => settings::SettingsPage::create(services, nav, parent),
         _ => PlaceholderPage::create(services, nav, key, parent),
     }
 }

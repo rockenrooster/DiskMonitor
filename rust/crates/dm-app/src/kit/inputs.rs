@@ -173,7 +173,11 @@ impl TextBox {
 
     fn apply_font(&self) {
         let font = self.kit.font(FontRole::Body);
-        unsafe { SendMessageW(self.edit.get(), WM_SETFONT, font.hfont as usize, 1) };
+        unsafe {
+            SendMessageW(self.edit.get(), WM_SETFONT, font.hfont as usize, 1);
+            // No inner margins: the frame's inset places the text (as the C# box had).
+            SendMessageW(self.edit.get(), windows_sys::Win32::UI::Controls::EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize, 0);
+        }
     }
 
     pub fn focus(&self) {
@@ -841,5 +845,79 @@ impl PopupContent for DropDownList {
             self.rerender();
         }
         true
+    }
+}
+
+/// A read-only multi-line text view: a native EDIT on a kit control that gives it the theme's
+/// colours (the self-check output). Lines do not wrap; both scroll bars show.
+pub struct TextView {
+    kit: Kit,
+    edit: Cell<HWND>,
+    brush: Cell<HBRUSH>,
+    font: RefCell<Option<Rc<crate::ui::text::Font>>>,
+    background: Cell<super::control::Backdrop>,
+}
+
+impl TextView {
+    pub fn new(background: super::control::Backdrop) -> Rc<TextView> {
+        Rc::new(TextView { kit: Kit::new(), edit: Cell::new(std::ptr::null_mut()), brush: Cell::new(std::ptr::null_mut()), font: RefCell::new(None), background: Cell::new(background) })
+    }
+
+    /// Creates the view under `parent` with its text, and returns the view's window.
+    pub fn create(self: &Rc<Self>, parent: HWND, text: &str) -> HWND {
+        self.kit.set_backdrop(self.background.get());
+        let hwnd = control::create(self, parent, 0, 0, 0, 0);
+        let style = WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL) as u32;
+        let edit = unsafe { CreateWindowExW(0, to_wide("EDIT").as_ptr(), std::ptr::null(), style, 0, 0, 0, 0, hwnd, std::ptr::null_mut(), win::instance(), std::ptr::null()) };
+        self.edit.set(edit);
+        let font = self.kit.font(FontRole::Mono);
+        unsafe { SendMessageW(edit, WM_SETFONT, font.hfont as usize, 1) };
+        *self.font.borrow_mut() = Some(font);
+        self.apply_theme();
+        win::set_title(edit, text);
+        hwnd
+    }
+
+    fn apply_theme(&self) {
+        let color = (self.background.get())(&self.kit.t());
+        let old = self.brush.replace(unsafe { CreateSolidBrush(color.colorref()) });
+        if !old.is_null() {
+            unsafe { DeleteObject(old) };
+        }
+        native::apply_native_theme(self.edit.get(), self.kit.t().is_dark);
+        win::invalidate(self.edit.get());
+    }
+}
+
+impl KitControl for TextView {
+    fn kit(&self) -> &Kit {
+        &self.kit
+    }
+
+    fn on_layout(&self) {
+        let (w, h) = (self.kit.width(), self.kit.height());
+        win::set_bounds(self.edit.get(), 0, 0, w, h);
+    }
+
+    fn message(&self, _hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC if lparam as HWND == self.edit.get() => {
+                let t = self.kit.t();
+                let dc = wparam as windows_sys::Win32::Graphics::Gdi::HDC;
+                unsafe {
+                    SetTextColor(dc, t.text.colorref());
+                    SetBkColor(dc, (self.background.get())(&t).colorref());
+                }
+                Some(self.brush.get() as LRESULT)
+            }
+            _ => None,
+        }
+    }
+
+    fn on_destroy(&self) {
+        let brush = self.brush.replace(std::ptr::null_mut());
+        if !brush.is_null() {
+            unsafe { DeleteObject(brush) };
+        }
     }
 }

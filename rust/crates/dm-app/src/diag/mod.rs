@@ -71,8 +71,25 @@ fn page_screens() -> Vec<PageScreen> {
         screen("checkdisk-offer", "CheckDisk", 1280, Some(|w| w.show_check_disk(Some("D:"), Some(crate::pages::ScanOfferReason { reported_utc: Some(time::now().add_hours(-2.0)) }))), None),
         screen("checkdisk-narrow", "CheckDisk", 1000, None, Some(|s| demo::scan_running(s))),
         screen("settings", "Settings", 1280, None, None),
-        screen("settings-updates-available", "Settings", 1280, None, Some(|s| demo::update_available(s))),
+        screen("settings-alerts", "Settings", 1280, Some(|_| section("alerts", None, None)), None),
+        screen("settings-notifications", "Settings", 1280, Some(|_| section("notifications", None, None)), None),
+        screen("settings-monitoring", "Settings", 1280, Some(|_| section("monitoring", None, None)), None),
+        screen("settings-rules", "Settings", 1280, Some(|_| section("rules", Some("disk:153"), None)), Some(low_override)),
+        screen("settings-search", "Settings", 1280, Some(|_| section("rules", Some("disk:153"), Some("disk"))), Some(low_override)),
+        screen("settings-updates", "Settings", 1280, Some(|_| section("updates", None, None)), None),
+        screen("settings-updates-available", "Settings", 1280, Some(|_| section("updates", None, None)), Some(|s| demo::update_available(s))),
+        screen("settings-advanced", "Settings", 1280, Some(|_| section("advanced", None, None)), None),
+        screen("settings-about", "Settings", 1280, Some(|_| section("about", None, None)), None),
     ]
+}
+
+fn section(key: &str, rule: Option<&str>, filter: Option<&str>) {
+    let info = rule.map(|_| strings::rule_changed_tier(12));
+    crate::pages::settings::with_page(|p| p.preview_section(key, rule, info.as_deref(), filter));
+}
+
+fn low_override(services: &Arc<AppServices>) {
+    services.settings_mut().rule_overrides.insert("disk:153", "Low".to_string());
 }
 
 struct Screen {
