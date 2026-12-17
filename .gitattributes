@@ -1,0 +1,2 @@
+# Signed update fixtures must stay byte-exact.
+rust/crates/dm-core/tests/fixtures/*.manifest.* binary

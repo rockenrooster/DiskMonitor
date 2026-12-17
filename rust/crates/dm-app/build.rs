@@ -1,0 +1,89 @@
+//! Embeds the icon, version information and application manifest, and marks the DLLs that are
+//! not needed to show the first frame as delay-loaded.
+
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+/// Loaded on first use instead of at process start: each DLL the loader maps before `main` adds
+/// to start-up, and most of these serve one page or one action.
+const DELAY_LOADED: [&str; 10] = [
+    "advapi32.dll",
+    "bcrypt.dll",
+    "comdlg32.dll",
+    "gdiplus.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+    "shell32.dll",
+    "wevtapi.dll",
+    "winhttp.dll",
+    "wtsapi32.dll",
+];
+
+fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("out dir"));
+
+    // The four-part version lives in one file; Cargo's own version field cannot hold it.
+    let version_file = manifest_dir.join("../../VERSION");
+    println!("cargo:rerun-if-changed={}", version_file.display());
+    let version = fs::read_to_string(&version_file).expect("rust/VERSION").trim().to_string();
+    let parts: Vec<u16> = version.split('.').map(|part| part.parse().expect("numeric version part")).collect();
+    assert_eq!(parts.len(), 4, "rust/VERSION must be x.y.z.w");
+
+    let icon = manifest_dir.join("assets/DiskMonitor.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    let comma_version = format!("{},{},{},{}", parts[0], parts[1], parts[2], parts[3]);
+    // The same version resource the C# build carried (Company, Product and Description).
+    let script = format!(
+        r#"#pragma code_page(65001)
+1 ICON "{icon}"
+1 VERSIONINFO
+FILEVERSION {comma_version}
+PRODUCTVERSION {comma_version}
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Disk Monitor"
+            VALUE "FileDescription", "Disk Monitor"
+            VALUE "FileVersion", "{version}"
+            VALUE "InternalName", "DiskMonitor"
+            VALUE "LegalCopyright", "Disk Monitor contributors"
+            VALUE "OriginalFilename", "DiskMonitor.exe"
+            VALUE "ProductName", "Disk Monitor"
+            VALUE "ProductVersion", "{version}"
+            VALUE "Comments", "Real-time disk error monitor for Windows"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#,
+        icon = icon.display().to_string().replace('\\', "/"),
+    );
+    let script_path = out_dir.join("app.rc");
+    fs::write(&script_path, script).expect("write app.rc");
+    embed_resource::compile(&script_path, embed_resource::NONE).manifest_required().expect("compile resources");
+
+    let manifest = manifest_dir.join("app.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+    println!("cargo:rustc-link-arg-bins=/MANIFESTUAC:NO");
+
+    for dll in DELAY_LOADED {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+    }
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    // A DLL in the list that ends up unused only draws a linker note; keep the build quiet.
+    println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
+}

@@ -489,3 +489,6 @@ Backup_*/
 *.key
 *.download
 .codegraph/
+
+# Rust build output
+rust/target/

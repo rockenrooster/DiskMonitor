@@ -1,0 +1,51 @@
+{
+  "Theme": "System",
+  "StartMinimized": true,
+  "CloseToTray": true,
+  "AutoCheckUpdates": true,
+  "Critical": {
+    "Toast": true,
+    "Sound": true,
+    "Sticky": true
+  },
+  "High": {
+    "Toast": true,
+    "Sound": true,
+    "Sticky": false
+  },
+  "Medium": {
+    "Toast": true,
+    "Sound": false,
+    "Sticky": false
+  },
+  "Low": {
+    "Toast": false,
+    "Sound": false,
+    "Sticky": false
+  },
+  "CoalesceMinutes": 15,
+  "QuietHoursEnabled": false,
+  "QuietHoursStart": 1320,
+  "QuietHoursEnd": 420,
+  "QuietHoursAllowCritical": true,
+  "HistoryDays": 30,
+  "IncludeChkdskEvents": true,
+  "ReduceRemovableSeverity": true,
+  "HealthIntervalMinutes": 15,
+  "TemperatureWarningC": 65,
+  "LowSpacePercent": 5,
+  "RuleOverrides": {},
+  "AutoScanOnError": false,
+  "RoutineScan": "Off",
+  "NotifyCleanScan": false,
+  "ScanWithMoreResources": false,
+  "GroupSimilar": true,
+  "EventsGroupBy": "Tier",
+  "DrawerWidth": 440,
+  "LastPage": "Events",
+  "WindowWidth": 1169,
+  "WindowHeight": 839,
+  "WindowLeft": 516,
+  "WindowTop": 239,
+  "WindowMaximized": false
+}

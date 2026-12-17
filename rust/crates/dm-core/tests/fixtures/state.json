@@ -1,0 +1,255 @@
+{
+  "ReadUpToUtc": "2026-11-17T02:47:05.0973797Z",
+  "ReadKeys": [
+    "health|health:temperature|Example Drive 1|SERIAL0001|639305581838512205",
+    "health|health:temperature|Example Drive 1|SERIAL0001|639305518838459710",
+    "health|health:temperature|Example Drive 1|SERIAL0001|639308325562614504",
+    "health|health:temperature|Example Drive 1|SERIAL0001|639307965562585175",
+    "health|health:temperature|Example Drive 1|SERIAL0001|639319385512263884",
+    "health|health:temperature|Example Drive 1|SERIAL0001|639321167589950036"
+  ],
+  "LastSeenUtc": "2026-12-17T21:24:19.6286711Z",
+  "HealthEvents": [
+    {
+      "Key": "health|health:temperature|Example Drive 1|SERIAL0001|639305518838459710",
+      "TimeUtc": "2026-11-17T22:38:03.845971Z",
+      "Tier": "Medium",
+      "Kind": "Health",
+      "RuleId": "health:temperature",
+      "Title": "Drive is running hot",
+      "Message": "Example Drive 1 is at 60 \u00B0C (warning level 60 \u00B0C).",
+      "Explanation": "The drive\u0027s temperature is above the warning threshold. Sustained heat can shorten a drive\u0027s life and cause slowdowns or errors.",
+      "WhyItMatters": "The drive\u0027s own measurements are the earliest warning of wear and failure.",
+      "Advice": "Improve airflow around the drive or add a heatsink. The threshold is adjustable in Settings.",
+      "Log": "Disk Monitor",
+      "Provider": "Health check",
+      "EventId": 0,
+      "RecordId": 0,
+      "Level": 0,
+      "DiskNumber": 2,
+      "Volume": null,
+      "DeviceText": "Disk 2 \u00B7 Example Drive 1 (C:)",
+      "SuggestScan": false,
+      "Synthetic": true
+    },
+    {
+      "Key": "health|health:temperature|Example Drive 1|SERIAL0001|639305581838512205",
+      "TimeUtc": "2026-11-18T00:23:03.8512205Z",
+      "Tier": "Medium",
+      "Kind": "Health",
+      "RuleId": "health:temperature",
+      "Title": "Drive is running hot",
+      "Message": "Example Drive 1 is at 60 \u00B0C (warning level 60 \u00B0C).",
+      "Explanation": "The drive\u0027s temperature is above the warning threshold. Sustained heat can shorten a drive\u0027s life and cause slowdowns or errors.",
+      "WhyItMatters": "The drive\u0027s own measurements are the earliest warning of wear and failure.",
+      "Advice": "Improve airflow around the drive or add a heatsink. The threshold is adjustable in Settings.",
+      "Log": "Disk Monitor",
+      "Provider": "Health check",
+      "EventId": 0,
+      "RecordId": 0,
+      "Level": 0,
+      "DiskNumber": 2,
+      "Volume": null,
+      "DeviceText": "Disk 2 \u00B7 Example Drive 1 (C:)",
+      "SuggestScan": false,
+      "Synthetic": true
+    },
+    {
+      "Key": "health|health:temperature|Example Drive 1|SERIAL0001|639307965562585175",
+      "TimeUtc": "2026-11-20T18:35:56.2585175Z",
+      "Tier": "Medium",
+      "Kind": "Health",
+      "RuleId": "health:temperature",
+      "Title": "Drive is running hot",
+      "Message": "Example Drive 1 is at 65 \u00B0C (warning level 65 \u00B0C).",
+      "Explanation": "The drive\u0027s temperature is above the warning threshold. Sustained heat can shorten a drive\u0027s life and cause slowdowns or errors.",
+      "WhyItMatters": "The drive\u0027s own measurements are the earliest warning of wear and failure.",
+      "Advice": "Improve airflow around the drive or add a heatsink. The threshold is adjustable in Settings.",
+      "Log": "Disk Monitor",
+      "Provider": "Health check",
+      "EventId": 0,
+      "RecordId": 0,
+      "Level": 0,
+      "DiskNumber": 2,
+      "Volume": null,
+      "DeviceText": "Disk 2 \u00B7 Example Drive 1 (C:)",
+      "SuggestScan": false,
+      "Synthetic": true
+    },
+    {
+      "Key": "health|health:temperature|Example Drive 1|SERIAL0001|639308325562614504",
+      "TimeUtc": "2026-11-21T04:35:56.2614504Z",
+      "Tier": "Medium",
+      "Kind": "Health",
+      "RuleId": "health:temperature",
+      "Title": "Drive is running hot",
+      "Message": "Example Drive 1 is at 66 \u00B0C (warning level 65 \u00B0C).",
+      "Explanation": "The drive\u0027s temperature is above the warning threshold. Sustained heat can shorten a drive\u0027s life and cause slowdowns or errors.",
+      "WhyItMatters": "The drive\u0027s own measurements are the earliest warning of wear and failure.",
+      "Advice": "Improve airflow around the drive or add a heatsink. The threshold is adjustable in Settings.",
+      "Log": "Disk Monitor",
+      "Provider": "Health check",
+      "EventId": 0,
+      "RecordId": 0,
+      "Level": 0,
+      "DiskNumber": 2,
+      "Volume": null,
+      "DeviceText": "Disk 2 \u00B7 Example Drive 1 (C:)",
+      "SuggestScan": false,
+      "Synthetic": true
+    },
+    {
+      "Key": "health|health:temperature|Example Drive 1|SERIAL0001|639319385512263884",
+      "TimeUtc": "2026-12-03T23:49:11.2263884Z",
+      "Tier": "Medium",
+      "Kind": "Health",
+      "RuleId": "health:temperature",
+      "Title": "Drive is running hot",
+      "Message": "Example Drive 1 is at 66 \u00B0C (warning level 65 \u00B0C).",
+      "Explanation": "The drive\u0027s temperature is above the warning threshold. Sustained heat can shorten a drive\u0027s life and cause slowdowns or errors.",
+      "WhyItMatters": "The drive\u0027s own measurements are the earliest warning of wear and failure.",
+      "Advice": "Improve airflow around the drive or add a heatsink. The threshold is adjustable in Settings.",
+      "Log": "Disk Monitor",
+      "Provider": "Health check",
+      "EventId": 0,
+      "RecordId": 0,
+      "Level": 0,
+      "DiskNumber": 2,
+      "Volume": null,
+      "DeviceText": "Disk 2 \u00B7 Example Drive 1 (C:)",
+      "SuggestScan": false,
+      "Synthetic": true
+    },
+    {
+      "Key": "health|health:temperature|Example Drive 1|SERIAL0001|639321167589950036",
+      "TimeUtc": "2026-12-06T01:19:18.9950036Z",
+      "Tier": "Medium",
+      "Kind": "Health",
+      "RuleId": "health:temperature",
+      "Title": "Drive is running hot",
+      "Message": "Example Drive 1 is at 65 \u00B0C (warning level 65 \u00B0C).",
+      "Explanation": "The drive\u0027s temperature is above the warning threshold. Sustained heat can shorten a drive\u0027s life and cause slowdowns or errors.",
+      "WhyItMatters": "The drive\u0027s own measurements are the earliest warning of wear and failure.",
+      "Advice": "Improve airflow around the drive or add a heatsink. The threshold is adjustable in Settings.",
+      "Log": "Disk Monitor",
+      "Provider": "Health check",
+      "EventId": 0,
+      "RecordId": 0,
+      "Level": 0,
+      "DiskNumber": 2,
+      "Volume": null,
+      "DeviceText": "Disk 2 \u00B7 Example Drive 1 (C:)",
+      "SuggestScan": false,
+      "Synthetic": true
+    }
+  ],
+  "Disks": {
+    "Example Disk 1|DISKSERIAL01": {
+      "Reallocated": 0,
+      "Pending": 0,
+      "Uncorrectable": 0,
+      "CrcErrors": 0,
+      "MediaErrors": 0,
+      "PredictFailure": false,
+      "CriticalWarning": 0,
+      "HotAlerted": false,
+      "WearAlerted": false
+    },
+    "Example Disk 2|DISKSERIAL02": {
+      "Reallocated": 0,
+      "Pending": 0,
+      "Uncorrectable": 0,
+      "CrcErrors": 0,
+      "MediaErrors": 0,
+      "PredictFailure": false,
+      "CriticalWarning": 0,
+      "HotAlerted": false,
+      "WearAlerted": false
+    },
+    "Example Disk 3|DISKSERIAL03": {
+      "Reallocated": 0,
+      "Pending": 0,
+      "Uncorrectable": 0,
+      "CrcErrors": 0,
+      "MediaErrors": 0,
+      "PredictFailure": false,
+      "CriticalWarning": 0,
+      "HotAlerted": false,
+      "WearAlerted": false
+    },
+    "Example Disk 4|DISKSERIAL04": {
+      "Reallocated": 0,
+      "Pending": 0,
+      "Uncorrectable": 0,
+      "CrcErrors": 0,
+      "MediaErrors": 0,
+      "PredictFailure": false,
+      "CriticalWarning": 0,
+      "HotAlerted": false,
+      "WearAlerted": false
+    },
+    "Example Disk 5|DISKSERIAL05": {
+      "Reallocated": 0,
+      "Pending": 0,
+      "Uncorrectable": 0,
+      "CrcErrors": 0,
+      "MediaErrors": 0,
+      "PredictFailure": false,
+      "CriticalWarning": 0,
+      "HotAlerted": false,
+      "WearAlerted": false
+    }
+  },
+  "Volumes": {
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000002}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    },
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000003}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    },
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000007}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    },
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000004}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    },
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000001}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    },
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000005}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    },
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000006}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    },
+    "\\\\?\\Volume{00000000-0000-0000-0000-000000000008}\\": {
+      "LowSpaceAlerted": false,
+      "DirtyAlerted": false
+    }
+  },
+  "Scans": {
+    "C:": {
+      "TimeUtc": "2026-11-17T02:45:31.7698152Z",
+      "Mode": "Scan",
+      "ExitCode": 0,
+      "Clean": true,
+      "Automatic": false,
+      "Summary": "No problems found.",
+      "Outcome": "Clean"
+    }
+  },
+  "AutoScanUtc": {},
+  "LastRoutineScanUtc": "0001-01-01T00:00:00",
+  "LastRoutinePromptUtc": "0001-01-01T00:00:00",
+  "SnoozeUntilUtc": "0001-01-01T00:00:00",
+  "UpdateNoticeVersion": "v2.0.0.3",
+  "StartupHintDismissed": false,
+  "TrayHintShown": true
+}
