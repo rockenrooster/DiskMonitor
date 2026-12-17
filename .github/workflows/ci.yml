@@ -122,12 +122,27 @@ jobs:
           $check.WaitForExit()
           if (-not (Select-String -Path $report -Pattern "Disk Monitor self-check" -Quiet)) { throw "The installed executable did not start" }
 
+          # The running app exits on --exit (the uninstaller asks it the same way first).
+          function Show-State {
+            Get-CimInstance Win32_Process -Filter "Name = 'DiskMonitor.exe'" | ForEach-Object { "running: $($_.ProcessId) $($_.CommandLine)" }
+            $log = Join-Path $data "logs\diskmonitor.log"
+            if (Test-Path $log) { "--- diskmonitor.log"; Get-Content $log -Tail 40 }
+          }
+          Show-State
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          & $exe --exit
+          while ((Get-Process DiskMonitor -ErrorAction SilentlyContinue) -and $watch.ElapsedMilliseconds -lt 20000) { Start-Sleep -Milliseconds 100 }
+          if (Get-Process DiskMonitor -ErrorAction SilentlyContinue) { Show-State; throw "The app did not exit within 20 s of --exit" }
+          "The app exited $($watch.ElapsedMilliseconds) ms after --exit"
+          Start-Process $exe | Out-Null
+          Start-Sleep -Seconds 5
+
           # Uninstall removes the program and what it registered.
           $code = Invoke-Installer (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
           # The uninstaller hands over to a copy of itself in the temporary folder and returns at once.
           $deadline = (Get-Date).AddSeconds(60)
           while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-          if (Test-Path $exe) { throw "Uninstall left DiskMonitor.exe behind" }
+          if (Test-Path $exe) { Show-State; throw "Uninstall left DiskMonitor.exe behind" }
           $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name DiskMonitor -ErrorAction SilentlyContinue
           if ($run) { throw "Uninstall left the Run value behind" }
           "Upgrade and uninstall verified"
