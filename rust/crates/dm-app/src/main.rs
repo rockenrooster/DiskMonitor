@@ -3,7 +3,58 @@
 
 #![windows_subsystem = "windows"]
 
+mod kit;
+mod ui;
+
+use dm_core::chkdsk::{helper, task};
+use dm_core::notify::shell;
+use dm_core::settings::AppSettings;
+use dm_core::{cli, errlog, paths, priority, startup};
+
 fn main() {
-    dm_core::priority::lower();
-    std::process::exit(0);
+    // A background program, helpers included: lowest CPU, I/O and memory priority.
+    priority::lower();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    install_panic_hook();
+    std::process::exit(run(&args));
+}
+
+/// A panic is a bug: record it and exit (the build aborts on panic).
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        errlog::write("Panic", &info.to_string());
+    }));
+}
+
+fn run(args: &[String]) -> i32 {
+    // 1. Helper modes.
+    if cli::has(args, "--self-check") {
+        return dm_core::selfcheck::run(args);
+    }
+    if cli::has(args, helper::HELPER_SWITCH) {
+        return helper::run(args);
+    }
+    if cli::has(args, task::OPERATION_SWITCH) {
+        return task::run_elevated_operation(args);
+    }
+
+    // 2. Tool modes.
+    if let Some(path) = cli::value(args, "--make-icon") {
+        ui::gdip::startup();
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+        return if ui::icon_art::save_ico(&path).is_ok() { 0 } else { 1 };
+    }
+    if cli::has(args, "--register-startup") {
+        return if startup::set_enabled(true, AppSettings::load().start_minimized) { 0 } else { 1 };
+    }
+    if cli::has(args, "--unregister-startup") {
+        startup::set_enabled(false, false);
+        return 0;
+    }
+    if cli::has(args, "--unregister-shell") {
+        shell::remove();
+        return 0;
+    }
+    let _ = paths::data_dir();
+    0
 }
