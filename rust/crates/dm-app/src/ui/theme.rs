@@ -118,15 +118,6 @@ impl Tokens {
         }
     }
 
-    pub fn tier_pill(&self, tier: Tier) -> Color {
-        match tier {
-            Tier::Critical => self.crit_pill,
-            Tier::High => self.high_pill,
-            Tier::Medium => self.med_pill,
-            Tier::Low => self.low_pill,
-        }
-    }
-
     /// Drive health reuses the severity tokens: (text, fill, pill).
     pub fn health_colors(&self, health: HealthStatus) -> (Color, Color, Color) {
         match health {

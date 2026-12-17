@@ -80,6 +80,7 @@ impl CheckDiskPage {
             *scan_all.disabled_reason.borrow_mut() = Some(strings::SCAN_ALREADY_RUNNING.into());
             let volumes = TargetCard::new();
             volumes.set_title(Some(strings::CARD_VOLUMES));
+            volumes.kit_ref().set_accessible_name(strings::CARD_VOLUMES);
             volumes.kit_ref().set_backdrop(control::bg);
             let split = SplitButton::new("");
             *split.disabled_reason.borrow_mut() = Some(strings::SCAN_ALREADY_RUNNING.into());
@@ -1016,6 +1017,11 @@ impl ProactiveCard {
         });
         card.kit.set_tab_stop(false);
         card.kit.set_backdrop(control::bg);
+        card.auto.kit().set_accessible_name(strings::PROACTIVE_AUTO_LABEL);
+        card.routine.kit().set_accessible_name(strings::PROACTIVE_ROUTINE_LABEL);
+        card.clean.kit().set_accessible_name(strings::PROACTIVE_CLEAN_LABEL);
+        card.perf.kit().set_accessible_name(strings::PROACTIVE_PERF_LABEL);
+        card.task.kit().set_accessible_name(strings::PROACTIVE_TASK_LABEL);
         card
     }
 

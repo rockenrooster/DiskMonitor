@@ -177,15 +177,6 @@ impl KitDialog {
         }
     }
 
-    /// Measures and paints the dialog at a point without a window (the render harness).
-    pub fn paint_into(&self, g: &mut Graphics, x: i32, y: i32, dpi: u32) -> RECT {
-        theme::set_dpi_override(Some(dpi));
-        let surface = RECT { left: x, top: y, right: x + self.s(self.logical_width), bottom: y + self.measure_height() };
-        self.surface.set(surface);
-        self.paint_surface(g);
-        surface
-    }
-
     fn paint_surface(&self, g: &mut Graphics) {
         let t = theme::tokens();
         let dpi = self.dpi();

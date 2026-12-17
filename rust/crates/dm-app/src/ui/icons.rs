@@ -5,7 +5,9 @@
 
 use super::gdip::{Path, PointF, pt};
 
-/// Every icon of design/icons.md (the C# IconName), with its kebab-case key.
+/// Every icon of design/icons.md (the C# IconName), with its kebab-case key. The whole design set
+/// is kept, including icons no screen uses yet.
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum IconName {
     Dashboard,
@@ -57,6 +59,7 @@ pub enum IconName {
     BellOff,
 }
 
+#[allow(dead_code)]
 impl IconName {
     pub const ALL: [IconName; 47] = [IconName::Dashboard, IconName::Issues, IconName::Library, IconName::Scans, IconName::Schedule, IconName::Tools, IconName::Settings, IconName::Search, IconName::Bell, IconName::Filter, IconName::Refresh, IconName::Play, IconName::Pause, IconName::Stop, IconName::Close, IconName::Add, IconName::Check, IconName::ChevronRight, IconName::ChevronDown, IconName::ChevronLeft, IconName::ChevronUp, IconName::More, IconName::Folder, IconName::FolderAdd, IconName::Photo, IconName::Video, IconName::Music, IconName::Clock, IconName::Shield, IconName::ShieldCheck, IconName::Undo, IconName::Quarantine, IconName::Trash, IconName::Open, IconName::Copy, IconName::Download, IconName::Report, IconName::Info, IconName::Ignore, IconName::Drive, IconName::Update, IconName::Menu, IconName::Database, IconName::Engine, IconName::SortDown, IconName::SortUp, IconName::BellOff];
 

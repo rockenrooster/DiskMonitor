@@ -12,7 +12,7 @@ use super::buttons::{self, Button, ButtonLook, ButtonVariant, Handler};
 use super::control::{self, Kit, KitControl};
 use super::graphics;
 use crate::ui::draw;
-use crate::ui::gdip::{Color, Graphics, RectF};
+use crate::ui::gdip::{Graphics, RectF};
 use crate::ui::icons::IconName;
 use crate::ui::theme::{self, FontRole, Level};
 use crate::ui::win;
@@ -144,87 +144,6 @@ pub fn skeleton_row(g: &mut Graphics, x: f32, y: f32, first_width: f32, second_w
     draw::fill_rounded(g, RectF::new(x + 28.0 * s, y + 14.0 * s, second_width, 8.0 * s), 4.0 * s, bar.with_alpha(153));
 }
 
-/// A card container: Surface, Stroke, radius 8, 16 px padding, an upper-case title. A card that acts
-/// as a button gets StrokeStrong on hover (stat tiles also the Hover fill) and is focusable.
-pub struct Card {
-    kit: Kit,
-    pub title: RefCell<Option<String>>,
-    /// Stat tiles take the Hover fill on hover, not only the border.
-    pub is_tile: Cell<bool>,
-    clickable: Cell<bool>,
-    /// Paints the card's content over its surface.
-    pub painter: RefCell<Option<Rc<dyn Fn(&Card, &mut Graphics)>>>,
-    pub on_click: Handler,
-}
-
-impl Card {
-    pub fn new(title: Option<&str>) -> Rc<Card> {
-        let card = Rc::new(Card {
-            kit: Kit::interactive(),
-            title: RefCell::new(title.map(String::from)),
-            is_tile: Cell::new(false),
-            clickable: Cell::new(false),
-            painter: RefCell::new(None),
-            on_click: Handler::default(),
-        });
-        card.kit.set_tab_stop(false);
-        card
-    }
-
-    pub fn set_painter(&self, painter: impl Fn(&Card, &mut Graphics) + 'static) {
-        *self.painter.borrow_mut() = Some(Rc::new(painter));
-    }
-
-    pub fn clickable(&self) -> bool {
-        self.clickable.get()
-    }
-
-    pub fn set_clickable(&self, value: bool) {
-        self.clickable.set(value);
-        self.kit.set_tab_stop(value);
-    }
-
-    /// Colour children should use as their backdrop.
-    pub fn surface_color(&self) -> Color {
-        let t = theme::tokens();
-        if self.clickable.get() && self.kit.show_hover() && self.is_tile.get() { t.hover } else { t.surface }
-    }
-}
-
-impl KitControl for Card {
-    fn kit(&self) -> &Kit {
-        &self.kit
-    }
-
-    fn paint(&self, g: &mut Graphics) {
-        let dpi = self.kit.dpi();
-        let hover = self.clickable.get() && self.kit.show_hover();
-        card(g, self.kit.client(), self.title.borrow().as_deref(), dpi, hover, self.is_tile.get());
-        let painter = self.painter.borrow().clone();
-        if let Some(painter) = painter {
-            painter(self, g);
-        }
-        if self.clickable.get() && self.kit.show_focus() {
-            let sf3 = self.kit.sf(3.0);
-            draw::focus_ring(g, self.kit.client().inflate(-sf3, -sf3), self.kit.sf(5.0), dpi);
-        }
-    }
-
-    fn on_click(&self) {
-        if self.clickable.get() {
-            self.on_click.fire();
-        }
-    }
-
-    fn activates_on_keys(&self) -> bool {
-        self.clickable.get()
-    }
-
-    fn focus_ring_visible(&self) -> bool {
-        false
-    }
-}
-
 /// An info bar control: the painter above plus a clickable action that can hold keyboard focus
 /// (Enter runs it) and an optional dismiss button.
 pub struct InfoBar {
@@ -264,15 +183,23 @@ impl InfoBar {
         *self.action_text.borrow_mut() = action.map(String::from);
         self.dismissible.set(dismissible);
         self.kit.set_tab_stop(action.is_some());
+        self.kit.notify_access(false);
         self.kit.invalidate();
-    }
-
-    pub fn text(&self) -> String {
-        self.text.borrow().clone()
     }
 }
 
 impl KitControl for InfoBar {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(if self.action_text.borrow().is_some() { crate::ui::access::role::PUSH_BUTTON } else { crate::ui::access::role::STATIC_TEXT })
+    }
+
+    fn accessible_name(&self) -> String {
+        match self.action_text.borrow().as_deref() {
+            Some(action) => format!("{} {action}", self.text.borrow()),
+            None => self.text.borrow().clone(),
+        }
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -404,6 +331,18 @@ impl EmptyState {
 }
 
 impl KitControl for EmptyState {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::STATIC_TEXT)
+    }
+
+    fn accessible_name(&self) -> String {
+        let headline = self.headline.borrow().clone();
+        match self.message.borrow().as_deref().filter(|m| !m.is_empty()) {
+            Some(message) => format!("{headline}. {message}"),
+            None => headline,
+        }
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }

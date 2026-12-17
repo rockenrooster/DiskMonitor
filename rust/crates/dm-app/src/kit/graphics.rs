@@ -1,14 +1,10 @@
 //! Painters for the data graphics of subplan 02, and the animated progress ring control.
 //! Coordinates are device pixels.
 
-use std::cell::Cell;
-use std::rc::Rc;
 
-use super::control::{Kit, KitControl};
 use crate::ui::draw;
 use crate::ui::gdip::{Color, Graphics, Path, PointF, RectF, pt};
 use crate::ui::theme::{self, FontRole};
-use crate::ui::win;
 use dm_core::events::Tier;
 
 /// RectangleF.Intersect.
@@ -191,58 +187,4 @@ pub fn usage_bar(g: &mut Graphics, r: RectF, used_fraction: f64, free_percent: f
         t.stroke_strong
     };
     progress_bar(g, r, Some(used_fraction), 0, Some(fill));
-}
-
-/// An animated progress ring control (radius 8, or 10 beside a Subtitle).
-pub struct ProgressRing {
-    kit: Kit,
-    running: Cell<bool>,
-    pub outer_radius: Cell<i32>,
-}
-
-impl ProgressRing {
-    pub fn new() -> Rc<ProgressRing> {
-        Rc::new(ProgressRing { kit: Kit::new(), running: Cell::new(false), outer_radius: Cell::new(8) })
-    }
-
-    fn key(&self) -> usize {
-        self as *const ProgressRing as usize
-    }
-
-    pub fn set_running(&self, running: bool) {
-        if self.running.replace(running) == running {
-            return;
-        }
-        self.sync_animation();
-        self.kit.invalidate();
-    }
-
-    pub fn set_visible(&self, visible: bool) {
-        self.kit.set_visible(visible);
-        self.sync_animation();
-    }
-
-    fn sync_animation(&self) {
-        if self.running.get() && self.kit.visible() {
-            let hwnd = self.kit.hwnd() as usize;
-            win::animate(self.key(), move |_| win::invalidate(hwnd as _));
-        } else {
-            win::stop_animation(self.key());
-        }
-    }
-}
-
-impl KitControl for ProgressRing {
-    fn kit(&self) -> &Kit {
-        &self.kit
-    }
-
-    fn paint(&self, g: &mut Graphics) {
-        let (w, h) = (self.kit.width() as f32, self.kit.height() as f32);
-        ring(g, w / 2.0, h / 2.0, self.kit.sf(self.outer_radius.get() as f32), self.kit.dpi(), win::now_ms(), None);
-    }
-
-    fn on_destroy(&self) {
-        win::stop_animation(self.key());
-    }
 }

@@ -225,14 +225,3 @@ pub fn wrap(text: &str, font: &Font, width_limit: i32) -> Vec<String> {
     }
     lines
 }
-
-/// Wrapped text in a box; returns the height used (Draw.TextWrapped).
-pub fn draw_wrapped(g: &Graphics, text: &str, font: &Font, x: f32, y: f32, width_limit: i32, color: Color, line_height: i32) -> i32 {
-    let lines = wrap(text, font, width_limit);
-    let mut top = y;
-    for line in &lines {
-        draw(g, line, font, x, top + line_height as f32 / 2.0, color, Some(width_limit));
-        top += line_height as f32;
-    }
-    lines.len() as i32 * line_height
-}

@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
 
@@ -396,12 +396,4 @@ impl PopupContent for KitMenu {
     }
 
     fn on_closed(&self) {}
-}
-
-/// Where a menu opens below a control: its bottom-left in screen coordinates.
-pub fn below(hwnd: HWND, offset: i32) -> POINT {
-    let (w, h) = win::client_size(hwnd);
-    let _ = w;
-    let (x, y) = win::client_to_screen(hwnd, 0, h + offset);
-    POINT { x, y }
 }

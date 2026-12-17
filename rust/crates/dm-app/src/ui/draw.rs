@@ -13,7 +13,8 @@ use super::theme::{self, Level, tokens};
 use dm_core::drives::HealthStatus;
 use dm_core::events::Tier;
 
-/// State icons of design/icons.md: 1.5 px strokes in Text3.
+/// State icons of design/icons.md: 1.5 px strokes in Text3 (the whole design set).
+#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum StateIcon {
     Pending,
@@ -60,10 +61,6 @@ fn rounded(width: f32, height: f32, radius: f32) -> Rc<Path> {
     })
 }
 
-pub fn fill_rect(g: &Graphics, rect: RectF, color: Color) {
-    g.fill_rect(rect, color);
-}
-
 pub fn fill_rounded(g: &mut Graphics, rect: RectF, radius: f32, color: Color) {
     if color.a == 0 || rect.w <= 0.0 || rect.h <= 0.0 {
         return;
@@ -92,12 +89,6 @@ pub fn stroke_rounded(g: &mut Graphics, rect: RectF, radius: f32, color: Color, 
     g.translate(-inner.x, -inner.y);
 }
 
-/// Fill plus a 1 px (scaled) inside border.
-pub fn boxed(g: &mut Graphics, rect: RectF, radius: f32, fill: Color, border: Color, dpi: u32) {
-    fill_rounded(g, rect, radius, fill);
-    stroke_rounded(g, rect, radius, border, scale(dpi));
-}
-
 /// The keyboard focus ring: 2 px Accent, 1 px away from the control (outer edge 3 px out).
 pub fn focus_ring(g: &mut Graphics, control: RectF, control_radius: f32, dpi: u32) {
     let s = scale(dpi);
@@ -109,10 +100,6 @@ pub fn line(g: &Graphics, color: Color, width: f32, x1: f32, y1: f32, x2: f32, y
     g.draw_line(color, width, false, x1, y1, x2, y2);
 }
 
-pub fn line_round(g: &Graphics, color: Color, width: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
-    g.draw_line(color, width, true, x1, y1, x2, y2);
-}
-
 pub fn circle(g: &Graphics, color: Color, cx: f32, cy: f32, r: f32) {
     g.fill_ellipse(color, cx - r, cy - r, 2.0 * r, 2.0 * r);
 }
@@ -122,10 +109,6 @@ pub fn ring(g: &Graphics, color: Color, width: f32, cx: f32, cy: f32, r: f32) {
 }
 
 // --- text ----------------------------------------------------------------------------------------
-
-pub fn measure(text: &str, font: &Font) -> (i32, i32) {
-    text::measure(text, font)
-}
 
 pub fn text_width(text: &str, font: &Font) -> i32 {
     text::width(text, font)

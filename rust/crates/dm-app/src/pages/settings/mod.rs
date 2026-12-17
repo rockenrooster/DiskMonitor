@@ -251,6 +251,9 @@ impl RowsCard {
             for item in &row.items {
                 if let Some(control) = &item.control {
                     control.kit().set_backdrop(control::surface);
+                    if control.kit().accessible_name().is_empty() && !row.label.is_empty() {
+                        control.kit().set_accessible_name(&row.label);
+                    }
                     if let RowControl::Drop(drop) = control {
                         drop.mark_changed.set(false);
                     }
@@ -655,6 +658,9 @@ fn alerts(page: &Rc<SettingsPage>) -> Rc<RowsSection> {
     let mut all: Vec<(Tier, [Rc<Switch>; 3])> = Vec::new();
     for tier in Tier::DESCENDING {
         let switches = [switch(), switch(), switch()];
+        for (column, switch) in switches.iter().enumerate() {
+            switch.kit().set_accessible_name(&strings::alert_switch_name(tier, ALERT_COLUMNS[column]));
+        }
         *switches[1].disabled_reason.borrow_mut() = Some(strings::NOTIFY_FIRST.into());
         *switches[2].disabled_reason.borrow_mut() = Some(strings::NOTIFY_FIRST.into());
         let test = Button::new(strings::SEND_TEST, ButtonVariant::Subtle);
@@ -735,6 +741,8 @@ fn notifications(page: &Rc<SettingsPage>) -> Rc<RowsSection> {
     let quiet = switch();
     let from = drop_down(half_hours.iter().map(|&m| format::clock_time(m)).collect());
     let to = drop_down(half_hours.iter().map(|&m| format::clock_time(m)).collect());
+    from.kit().set_accessible_name(strings::QUIET_FROM);
+    to.kit().set_accessible_name(strings::QUIET_TO);
     let critical = switch();
     let combine = drop_down(COALESCE_MINUTE_CHOICES.iter().map(|&m| strings::minutes_choice(m)).collect());
     let status: Rc<Cell<ToastSetting>> = Rc::new(Cell::new(ToastSetting::Unknown));
@@ -1525,6 +1533,18 @@ impl SectionList {
 }
 
 impl KitControl for SectionList {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::LIST)
+    }
+
+    fn accessible_name(&self) -> String {
+        strings::PAGE_SETTINGS.to_string()
+    }
+
+    fn accessible_value(&self) -> Option<String> {
+        self.page.upgrade().map(|p| section_title(p.current_section()).to_string())
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -1688,6 +1708,7 @@ impl SettingsPage {
         view.activate();
         view.base().kit.set_visible(true);
         self.list.kit.invalidate();
+        self.list.kit.notify_access(false);
         self.base.request_layout();
         self.base.nav.ensure_visible(0, 1);
     }

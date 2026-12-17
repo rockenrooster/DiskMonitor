@@ -410,10 +410,6 @@ impl TargetCard {
         if self.has_whole_card_action() && self.kit.show_hover() && self.is_tile.get() { t.hover } else { t.surface }
     }
 
-    pub fn hover_target(&self) -> i32 {
-        self.hover.get()
-    }
-
     /// Where the pointer is over the card, or `None`; painters use it for row hover.
     pub fn pointer_location(&self) -> Option<(i32, i32)> {
         self.pointer.get()
@@ -421,11 +417,6 @@ impl TargetCard {
 
     pub fn focus_target(&self) -> i32 {
         if self.kit.focused() && keyboard_cues() { self.focus.get() } else { -1 }
-    }
-
-    /// True while the pointer is over the card (for whole-card hover styles).
-    pub fn card_hover(&self) -> bool {
-        self.kit.show_hover()
     }
 
     pub fn add_target(&self, target: CardTarget) {
@@ -439,10 +430,6 @@ impl TargetCard {
 
     pub fn set_keyboard_targets(&self, enabled: bool) {
         self.kit.set_tab_stop(enabled || self.has_whole_card_action());
-    }
-
-    pub fn targets(&self) -> Vec<CardTarget> {
-        self.targets.borrow().clone()
     }
 
     pub fn target_count(&self) -> usize {
@@ -472,6 +459,23 @@ impl TargetCard {
 }
 
 impl KitControl for TargetCard {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(if self.has_whole_card_action() { crate::ui::access::role::PUSH_BUTTON } else { crate::ui::access::role::GROUPING })
+    }
+
+    fn accessible_name(&self) -> String {
+        let name = self.kit.accessible_name();
+        if name.is_empty() { self.title.borrow().clone().unwrap_or_default() } else { name }
+    }
+
+    fn accessible_value(&self) -> Option<String> {
+        let focus = self.focus.get();
+        if focus < 0 {
+            return None;
+        }
+        self.targets.borrow().get(focus as usize).map(|t| t.name.clone())
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -552,10 +556,12 @@ impl KitControl for TargetCard {
         if vk == VK_UP || vk == VK_LEFT {
             self.focus.set((self.focus.get() - 1).max(0));
             self.kit.invalidate();
+            self.kit.notify_access(false);
             true
         } else if vk == VK_DOWN || vk == VK_RIGHT {
             self.focus.set((self.focus.get() + 1).min(count - 1));
             self.kit.invalidate();
+            self.kit.notify_access(false);
             true
         } else if (vk == VK_RETURN || vk == VK_SPACE) && self.focus.get() >= 0 && self.focus.get() < count {
             self.run(self.focus.get());

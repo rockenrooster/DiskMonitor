@@ -9,9 +9,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LEFT, VK_RIGHT};
 use super::buttons::{Handler, client_rect};
 use super::control::{Kit, KitControl};
 use crate::ui::draw;
-use crate::ui::gdip::{Graphics, RectF, pt};
+use crate::ui::gdip::{Graphics, RectF};
 use crate::ui::theme::{self, FontRole};
-use dm_core::strings;
 
 fn rectf(r: RECT) -> RectF {
     RectF::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
@@ -52,6 +51,7 @@ impl Segmented {
         let clamped = value.min(count.saturating_sub(1));
         if clamped != self.selected.get() {
             self.selected.set(clamped);
+            self.kit.notify_access(false);
             self.kit.invalidate();
             self.kit.request_parent_layout();
         }
@@ -132,6 +132,14 @@ pub fn render_segmented(g: &mut Graphics, r: RECT, items: &[String], selected: u
 }
 
 impl KitControl for Segmented {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::PAGE_TAB_LIST)
+    }
+
+    fn accessible_value(&self) -> Option<String> {
+        self.items.borrow().get(self.selected.get()).cloned()
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -197,12 +205,9 @@ impl Switch {
 
     pub fn set_checked(&self, value: bool) {
         if self.checked.replace(value) != value {
+            self.kit.notify_access(true);
             self.kit.invalidate();
         }
-    }
-
-    pub fn accessible_state(&self) -> &'static str {
-        if self.checked.get() { strings::SWITCH_ON } else { strings::SWITCH_OFF }
     }
 
     fn track(&self) -> RECT {
@@ -241,6 +246,14 @@ pub fn render_switch(g: &mut Graphics, r: RECT, on: bool, hover: bool, disabled:
 }
 
 impl KitControl for Switch {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::CHECK_BUTTON)
+    }
+
+    fn accessible_checked(&self) -> Option<bool> {
+        Some(self.checked.get())
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -269,103 +282,5 @@ impl KitControl for Switch {
 
     fn focus_ring_radius(&self) -> f32 {
         self.kit.sf(10.0)
-    }
-}
-
-/// The check box: 18 x 18, radius 3; label Body 10 px to the right, clickable.
-pub struct CheckBox {
-    kit: Kit,
-    checked: Cell<bool>,
-    text: RefCell<String>,
-    pub on_checked_changed: Handler,
-}
-
-impl CheckBox {
-    pub fn new(text: &str) -> Rc<CheckBox> {
-        Rc::new(CheckBox { kit: Kit::interactive(), checked: Cell::new(false), text: RefCell::new(text.to_string()), on_checked_changed: Handler::default() })
-    }
-
-    pub fn checked(&self) -> bool {
-        self.checked.get()
-    }
-
-    pub fn set_checked(&self, value: bool) {
-        if self.checked.replace(value) != value {
-            self.kit.invalidate();
-        }
-    }
-
-    pub fn set_text(&self, text: &str) {
-        *self.text.borrow_mut() = text.to_string();
-        self.kit.invalidate();
-    }
-
-    pub fn preferred_width(&self) -> i32 {
-        let text = self.text.borrow();
-        self.kit.s(18) + if text.is_empty() { 0 } else { self.kit.s(10) + draw::text_width(&text, &self.kit.font(FontRole::Body)) }
-    }
-
-    fn box_rect(&self) -> RECT {
-        let top = (self.kit.height() - self.kit.s(18)) / 2;
-        RECT { left: 0, top, right: self.kit.s(18), bottom: top + self.kit.s(18) }
-    }
-}
-
-pub fn render_check(g: &mut Graphics, r: RECT, on: bool, hover: bool, disabled: bool, focus: bool, dpi: u32) {
-    let t = theme::tokens();
-    let s = dpi as f32 / 96.0;
-    let bx = rectf(r);
-    if on {
-        draw::fill_rounded(g, bx, 3.0 * s, if disabled { t.hover } else if hover { t.accent_hover } else { t.accent });
-        let check = [pt(bx.x + 4.5 * s, bx.y + 9.5 * s), pt(bx.x + 7.75 * s, bx.y + 12.5 * s), pt(bx.x + 13.5 * s, bx.y + 5.75 * s)];
-        g.draw_lines(if disabled { t.text_disabled } else { t.on_accent }, 2.0 * s, true, &check);
-    } else {
-        draw::fill_rounded(g, bx, 3.0 * s, if disabled { t.bg } else if hover { t.hover } else { t.surface });
-        draw::stroke_rounded(g, bx, 3.0 * s, if disabled { t.stroke } else { t.stroke_strong }, s);
-    }
-    if focus {
-        draw::focus_ring(g, bx, 3.0 * s, dpi);
-    }
-}
-
-impl KitControl for CheckBox {
-    fn kit(&self) -> &Kit {
-        &self.kit
-    }
-
-    fn paint(&self, g: &mut Graphics) {
-        let disabled = self.kit.show_disabled();
-        render_check(g, self.box_rect(), self.checked.get(), self.kit.show_hover(), disabled, false, self.kit.dpi());
-        let text = self.text.borrow();
-        if !text.is_empty() {
-            let t = self.kit.t();
-            draw::text(g, &text, &self.kit.font(FontRole::Body), self.kit.s(28) as f32, self.kit.height() as f32 / 2.0, if disabled { t.text_disabled } else { t.text });
-        }
-    }
-
-    fn on_click(&self) {
-        self.set_checked(!self.checked.get());
-        self.on_checked_changed.fire();
-    }
-
-    fn focus_ring_rect(&self) -> RectF {
-        rectf(self.box_rect())
-    }
-
-    fn focus_ring_radius(&self) -> f32 {
-        self.kit.sf(3.0)
-    }
-}
-
-/// A radio button (18 px), as on MediaVerifier's sheets. Disk Monitor's screens do not use it.
-pub fn render_radio(g: &Graphics, cx: f32, cy: f32, on: bool, hover: bool, dpi: u32) {
-    let t = theme::tokens();
-    let s = dpi as f32 / 96.0;
-    if on {
-        draw::circle(g, if hover { t.accent_hover } else { t.accent }, cx, cy, 9.0 * s);
-        draw::circle(g, t.on_accent, cx, cy, 4.0 * s);
-    } else {
-        draw::circle(g, if hover { t.hover } else { t.surface }, cx, cy, 9.0 * s);
-        draw::ring(g, t.stroke_strong, s, cx, cy, 8.5 * s);
     }
 }

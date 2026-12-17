@@ -228,10 +228,6 @@ impl Path {
         Path(path)
     }
 
-    pub fn raw(&self) -> *mut GpPath {
-        self.0
-    }
-
     pub fn start_figure(&self) {
         unsafe { GdipStartPathFigure(self.0) };
     }
@@ -361,10 +357,6 @@ impl Graphics {
         Graphics { raw: g, offset: (0.0, 0.0), clip: None }
     }
 
-    pub fn raw(&self) -> *mut GpGraphics {
-        self.raw
-    }
-
     /// Anti-aliasing with a half-pixel offset, so a 1 px line at x + 0.5 covers one pixel column.
     pub fn prepare_shapes(&self) {
         unsafe {
@@ -454,10 +446,6 @@ impl Graphics {
         with_pen(color, width, round, |p| unsafe { GdipDrawArc(self.raw, p, rect.x, rect.y, rect.w, rect.h, start, sweep) });
     }
 
-    pub fn fill_pie(&self, color: Color, rect: RectF, start: f32, sweep: f32) {
-        with_brush(color, |b| unsafe { GdipFillPie(self.raw, b, rect.x, rect.y, rect.w, rect.h, start, sweep) });
-    }
-
     /// A vertical linear gradient fill (LinearGradientBrush from two points).
     pub fn fill_path_gradient(&self, path: &Path, from: PointF, to: PointF, top: Color, bottom: Color) {
         let mut brush = null_mut();
@@ -503,10 +491,6 @@ impl Graphics {
 
     pub fn release_hdc(&self, hdc: HDC) {
         unsafe { GdipReleaseDC(self.raw, hdc) };
-    }
-
-    pub fn flush(&self) {
-        unsafe { GdipFlush(self.raw, FlushIntentionSync) };
     }
 }
 

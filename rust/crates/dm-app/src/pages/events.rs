@@ -310,6 +310,12 @@ impl EventsPage {
             (s.group_similar, s.events_group_by.clone())
         };
         let group_index = EVENTS_GROUP_BY_CHOICES.iter().position(|c| *c == group_by).unwrap_or(0);
+        for (drop, name) in [(&self.drive, strings::DROP_DRIVE), (&self.show, strings::DROP_SHOW), (&self.range, strings::DROP_RANGE), (&self.repeats, strings::DROP_REPEATS), (&self.kind_drop, strings::DROP_KIND), (&self.group_drop, strings::GROUP_BY)] {
+            drop.kit().set_accessible_name(name);
+        }
+        self.group.kit().set_accessible_name(strings::GROUP_BY);
+        self.search.kit().set_accessible_name(strings::SEARCH_EVENTS);
+        self.list.kit().set_accessible_name(strings::PAGE_EVENTS);
         self.drive.set_items(vec![strings::DROP_ALL_DRIVES.into()], 0);
         self.show.set_items(vec![strings::SHOW_ALL.into(), strings::SHOW_UNREAD.into()], 0);
         self.range.set_items(vec![strings::RANGE24.into(), strings::RANGE7.into(), strings::RANGE30.into(), strings::RANGE_ALL.into()], 3);

@@ -101,45 +101,24 @@ impl Button {
         self.kit.request_parent_layout();
     }
 
-    pub fn text(&self) -> String {
-        self.text.borrow().clone()
-    }
-
     pub fn set_text(&self, text: &str) {
         if *self.text.borrow() == text {
             return;
         }
         *self.text.borrow_mut() = text.to_string();
         *self.accessible_name.borrow_mut() = text.to_string();
+        self.kit.notify_access(false);
         self.relayout();
     }
 
     pub fn set_accessible_name(&self, name: &str) {
         *self.accessible_name.borrow_mut() = name.to_string();
-    }
-
-    pub fn variant(&self) -> ButtonVariant {
-        self.variant.get()
-    }
-
-    pub fn set_variant(&self, variant: ButtonVariant) {
-        self.variant.set(variant);
-        self.kit.invalidate();
-    }
-
-    pub fn icon(&self) -> Option<IconName> {
-        self.icon.get()
+        self.kit.notify_access(false);
     }
 
     pub fn set_icon(&self, icon: Option<IconName>) {
         self.icon.set(icon);
         self.relayout();
-    }
-
-    /// Overrides the icon colour (the rail's Update item draws its icon in Accent).
-    pub fn set_icon_color(&self, color: Option<Color>) {
-        self.icon_color.set(color);
-        self.kit.invalidate();
     }
 
     pub fn set_chevron(&self, chevron: bool) {
@@ -305,6 +284,14 @@ pub fn client_rect(kit: &Kit) -> RECT {
 }
 
 impl KitControl for Button {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::PUSH_BUTTON)
+    }
+
+    fn accessible_name(&self) -> String {
+        self.accessible_name.borrow().clone()
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -369,17 +356,13 @@ impl SplitButton {
 
     pub fn set_text(&self, text: &str) {
         *self.text.borrow_mut() = text.to_string();
+        self.kit.notify_access(false);
         self.kit.invalidate();
         self.kit.request_parent_layout();
     }
 
     pub fn text(&self) -> String {
         self.text.borrow().clone()
-    }
-
-    pub fn set_icon(&self, icon: Option<IconName>) {
-        self.icon.set(icon);
-        self.kit.invalidate();
     }
 
     pub fn preferred_width(&self) -> i32 {
@@ -450,6 +433,14 @@ pub fn render_split(g: &mut Graphics, r: RECT, text: &str, icon: Option<IconName
 }
 
 impl KitControl for SplitButton {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::SPLIT_BUTTON)
+    }
+
+    fn accessible_name(&self) -> String {
+        self.text.borrow().clone()
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -559,11 +550,20 @@ impl Link {
 
     pub fn set_text(&self, text: &str) {
         *self.text.borrow_mut() = text.to_string();
+        self.kit.notify_access(false);
         self.kit.invalidate();
     }
 }
 
 impl KitControl for Link {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::LINK)
+    }
+
+    fn accessible_name(&self) -> String {
+        self.text.borrow().clone()
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }

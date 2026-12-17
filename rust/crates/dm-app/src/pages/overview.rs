@@ -333,6 +333,7 @@ impl OverviewPage {
         page.painter(&page.check_card, Self::paint_check_card);
         for (i, tile) in page.tiles.iter().enumerate() {
             let tier = Tier::DESCENDING[i];
+            tile.kit_ref().set_accessible_name(strings::tier_name(tier));
             let nav = nav.clone();
             tile.set_whole_card_action(Some(Rc::new(move || nav.show_events(EventFilter { tiers: Some(HashSet::from([tier])), ..Default::default() }))));
             let me = page.me.clone();

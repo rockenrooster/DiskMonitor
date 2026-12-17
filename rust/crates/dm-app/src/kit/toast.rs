@@ -107,10 +107,6 @@ impl ToastPopup {
         win::destroy(self.popup.hwnd());
     }
 
-    pub fn is_visible(&self) -> bool {
-        self.popup.visible()
-    }
-
     pub fn dismiss(&self) {
         if self.fade_out_at.get() == u64::MAX {
             self.fade_out_at.set(win::now_ms());
@@ -163,10 +159,6 @@ impl ToastPopup {
         if !self.popup.visible() {
             popups::show(self);
         }
-    }
-
-    pub fn surface(&self) -> (i32, i32) {
-        self.surface_size()
     }
 }
 

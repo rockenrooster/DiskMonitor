@@ -250,14 +250,6 @@ impl VirtualList {
         self.focus.get()
     }
 
-    pub fn hover_index(&self) -> i32 {
-        self.hover.get()
-    }
-
-    pub fn scroll_offset(&self) -> f32 {
-        self.scroll.get()
-    }
-
     /// Content height in device pixels.
     pub fn content_height(&self) -> i32 {
         self.offsets.borrow().last().copied().unwrap_or(0) + self.top_padding.get() + self.bottom_padding.get()
@@ -516,6 +508,14 @@ fn control_down() -> bool {
 }
 
 impl KitControl for VirtualList {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::LIST)
+    }
+
+    fn accessible_value(&self) -> Option<String> {
+        self.focused_row().map(|row| row.accessible_name())
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -716,6 +716,7 @@ impl KitControl for VirtualList {
                 self.anchor.set(target);
                 self.ensure_visible(target);
                 self.kit.invalidate();
+                self.kit.notify_access(false);
                 self.on_focus_moved.fire();
             }
             return true;

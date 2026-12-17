@@ -292,12 +292,9 @@ impl DriveCard {
         });
         self.events_link.set_text(&strings::events_in_last_days(events, settings.history_days));
         self.events_link.kit().set_visible(events > 0);
+        self.kit.notify_access(false);
         self.on_layout();
         super::invalidate_all(self.kit.hwnd());
-    }
-
-    fn no_health(&self) -> bool {
-        self.disk.borrow().as_ref().is_some_and(|d| !d.health_supported)
     }
 
     fn narrow(&self) -> bool {
@@ -359,6 +356,18 @@ impl DriveCard {
 }
 
 impl KitControl for DriveCard {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::GROUPING)
+    }
+
+    fn accessible_name(&self) -> String {
+        self.disk.borrow().as_ref().map(|d| d.display_name()).unwrap_or_default()
+    }
+
+    fn accessible_value(&self) -> Option<String> {
+        self.disk.borrow().as_ref().map(|d| strings::health_name(d.health).to_string())
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }

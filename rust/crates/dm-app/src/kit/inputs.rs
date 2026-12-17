@@ -94,6 +94,7 @@ impl TextBox {
         unsafe { SetWindowSubclass(edit, Some(edit_proc), 1, weak as usize) };
         self.apply_font();
         self.apply_theme();
+        self.annotate_edit();
         self.on_layout();
         self.sync_edit_visibility();
     }
@@ -124,17 +125,20 @@ impl TextBox {
 
     pub fn set_placeholder(&self, text: &str) {
         *self.placeholder.borrow_mut() = text.to_string();
+        self.annotate_edit();
         self.kit.invalidate();
+    }
+
+    /// Screen readers name the edit by the box's accessible name, or its placeholder.
+    fn annotate_edit(&self) {
+        let name = self.kit.accessible_name();
+        let name = if name.is_empty() { self.placeholder.borrow().clone() } else { name };
+        crate::ui::access::annotate(self.edit.get(), crate::ui::access::role::TEXT, &name, None, None, false, true);
     }
 
     /// Inside a card or dialog the box is filled with Bg instead of Surface.
     pub fn set_inset(&self, inset: bool) {
         self.inset.set(inset);
-        self.apply_theme();
-    }
-
-    pub fn set_read_only(&self, read_only: bool) {
-        unsafe { SendMessageW(self.edit.get(), windows_sys::Win32::UI::Controls::EM_SETREADONLY, read_only as usize, 0) };
         self.apply_theme();
     }
 
@@ -260,33 +264,6 @@ impl TextBox {
             draw::stroke_rounded(g, bx, 4.0 * s, color, if t.is_high_contrast && hover { 2.0 * s } else { s });
         }
     }
-
-    /// Paints a text box with its text (or placeholder), as the harness and static surfaces need it.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_box(g: &mut Graphics, r: RECT, text: &str, placeholder: &str, focus: bool, hover: bool, disabled: bool, inset: bool, search: bool, dpi: u32) {
-        let t = theme::tokens();
-        let s = dpi as f32 / 96.0;
-        TextBox::paint_frame(g, r, focus, hover, disabled, inset, dpi);
-        let bx = rectf(r);
-        let text_x = bx.x + if search { 34.0 } else { 10.0 } * s;
-        let center_y = bx.y + bx.h / 2.0;
-        let body = theme::font(FontRole::Body, dpi);
-        if search {
-            draw::icon(g, IconName::Search, bx.x + 10.0 * s, bx.y + (bx.h - 16.0 * s) / 2.0, 16, dpi, if disabled { t.text_disabled } else { t.text3 });
-        }
-        if !text.is_empty() {
-            draw::text(g, text, &body, text_x, center_y, if disabled { t.text_disabled } else { t.text });
-            if focus {
-                let caret = (text_x + draw::text_width(text, &body) as f32 + 2.0 * s).floor() + 0.5;
-                draw::line(g, t.text, s, caret, center_y - 8.0 * s, caret, center_y + 8.0 * s);
-            }
-            if search {
-                draw::icon(g, IconName::Close, bx.right() - 26.0 * s, bx.y + (bx.h - 16.0 * s) / 2.0, 16, dpi, t.text2);
-            }
-        } else {
-            draw::text(g, placeholder, &body, text_x, center_y, t.text3);
-        }
-    }
 }
 
 unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, data: usize) -> LRESULT {
@@ -339,6 +316,14 @@ impl KitControl for TextBox {
 
     fn message(&self, _hwnd: HWND, msg: u32, wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
         match msg {
+            crate::shell::WM_APP_THEME => {
+                self.apply_theme();
+                None
+            }
+            super::control::WM_APP_ACCESS => {
+                self.annotate_edit();
+                None
+            }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let t = self.kit.t();
                 let dc = wparam as windows_sys::Win32::Graphics::Gdi::HDC;
@@ -514,6 +499,7 @@ impl DropDown {
         let clamped = if count == 0 { 0 } else { value.min(count - 1) };
         if clamped != self.selected.get() {
             self.selected.set(clamped);
+            self.kit.notify_access(false);
             self.kit.invalidate();
             // The width follows the label.
             self.kit.request_parent_layout();
@@ -619,6 +605,14 @@ pub fn render_drop_down(g: &mut Graphics, r: RECT, label: &str, hover: bool, ope
 }
 
 impl KitControl for DropDown {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::COMBO_BOX)
+    }
+
+    fn accessible_value(&self) -> Option<String> {
+        Some(self.label())
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }
@@ -909,6 +903,10 @@ impl KitControl for TextView {
                     SetBkColor(dc, (self.background.get())(&t).colorref());
                 }
                 Some(self.brush.get() as LRESULT)
+            }
+            crate::shell::WM_APP_THEME => {
+                self.apply_theme();
+                None
             }
             _ => None,
         }

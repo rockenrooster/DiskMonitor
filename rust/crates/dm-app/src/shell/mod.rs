@@ -71,10 +71,6 @@ impl Nav {
         self.with(|w| w.go("CheckDisk", NavArg::ScanOffer(volume.map(String::from), reason)));
     }
 
-    pub fn show_settings(&self, section: Option<&str>) {
-        self.with(|w| w.show_settings(section));
-    }
-
     pub fn show_toast(&self, toast: InAppToast) {
         self.with(|w| w.show_toast(toast));
     }
@@ -238,11 +234,6 @@ impl MainWindow {
             }
             SetForegroundWindow(hwnd);
         }
-    }
-
-    /// Starts closing, as the close button does.
-    pub fn close(&self) {
-        unsafe { PostMessageW(self.hwnd(), WM_CLOSE, 0, 0) };
     }
 
     // --- navigation ------------------------------------------------------------------------------

@@ -7,12 +7,13 @@ use std::path::PathBuf;
 
 /// Loaded on first use instead of at process start: each DLL the loader maps before `main` adds
 /// to start-up, and most of these serve one page or one action.
-const DELAY_LOADED: [&str; 10] = [
+const DELAY_LOADED: [&str; 11] = [
     "advapi32.dll",
     "bcrypt.dll",
     "comdlg32.dll",
     "gdiplus.dll",
     "ole32.dll",
+    "oleacc.dll",
     "oleaut32.dll",
     "shell32.dll",
     "wevtapi.dll",

@@ -157,10 +157,6 @@ impl ShellRoot {
         self.kit.invalidate();
     }
 
-    pub fn drawer(&self) -> Option<Rc<dyn Drawer>> {
-        self.drawer.borrow().clone()
-    }
-
     /// Shows a drawer at the right edge; it slides in over 120 ms (ease-out cubic).
     pub fn show_drawer(&self, drawer: Rc<dyn Drawer>) {
         let same = self.drawer.borrow().as_ref().is_some_and(|d| Rc::ptr_eq(d, &drawer));
@@ -542,12 +538,25 @@ impl NavItem {
         if *self.badge.borrow() != text || self.badge_tier.get() != tier {
             *self.badge.borrow_mut() = text;
             self.badge_tier.set(tier);
+            self.kit.notify_access(false);
             self.kit.invalidate();
         }
     }
 }
 
 impl KitControl for NavItem {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::PAGE_TAB)
+    }
+
+    fn accessible_name(&self) -> String {
+        self.label.to_string()
+    }
+
+    fn accessible_value(&self) -> Option<String> {
+        self.badge.borrow().clone()
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }

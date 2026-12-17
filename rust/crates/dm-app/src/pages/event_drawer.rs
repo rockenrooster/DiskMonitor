@@ -495,6 +495,14 @@ impl Expander {
 }
 
 impl KitControl for Expander {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::OUTLINE_BUTTON)
+    }
+
+    fn accessible_name(&self) -> String {
+        self.text.borrow().clone()
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }

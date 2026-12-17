@@ -50,6 +50,8 @@ pub struct Kit {
     preview: Cell<u8>,
     /// Text shown by the shared kit tooltip when the pointer rests on the control.
     pub tooltip: RefCell<Option<String>>,
+    /// The name screen readers announce (C#'s AccessibleName).
+    name: RefCell<String>,
     interactive: bool,
     tab_stop: Cell<bool>,
     focus_on_click: Cell<bool>,
@@ -67,6 +69,7 @@ impl Kit {
             backdrop: Cell::new(bg),
             preview: Cell::new(preview::NONE),
             tooltip: RefCell::new(None),
+            name: RefCell::new(String::new()),
             interactive,
             tab_stop: Cell::new(interactive),
             focus_on_click: Cell::new(interactive),
@@ -101,17 +104,8 @@ impl Kit {
         self.invalidate();
     }
 
-    pub fn backdrop(&self) -> Backdrop {
-        self.backdrop.get()
-    }
-
     pub fn preview(&self) -> u8 {
         self.preview.get()
-    }
-
-    pub fn set_preview(&self, state: u8) {
-        self.preview.set(state);
-        self.invalidate();
     }
 
     pub fn set_tab_stop(&self, value: bool) {
@@ -119,13 +113,28 @@ impl Kit {
         self.focus_on_click.set(value);
     }
 
-    pub fn tab_stop(&self) -> bool {
-        self.tab_stop.get()
-    }
-
     /// Focus on a click even without being a tab stop (WinForms' Selectable style).
     pub fn set_focus_on_click(&self, value: bool) {
         self.focus_on_click.set(value);
+    }
+
+    pub fn set_accessible_name(&self, name: &str) {
+        if *self.name.borrow() != name {
+            *self.name.borrow_mut() = name.to_string();
+            self.notify_access(false);
+        }
+    }
+
+    pub fn accessible_name(&self) -> String {
+        self.name.borrow().clone()
+    }
+
+    /// The control's name or state changed: annotate it again and tell screen readers.
+    pub fn notify_access(&self, state: bool) {
+        let hwnd = self.hwnd.get();
+        if !hwnd.is_null() {
+            unsafe { SendMessageW(hwnd, WM_APP_ACCESS, state as usize, 0) };
+        }
     }
 
     pub fn set_tooltip(&self, text: Option<&str>) {
@@ -186,10 +195,6 @@ impl Kit {
         self.bounds().left
     }
 
-    pub fn top(&self) -> i32 {
-        self.bounds().top
-    }
-
     pub fn set_location(&self, x: i32, y: i32) {
         win::set_location(self.hwnd.get(), x, y);
     }
@@ -221,10 +226,6 @@ impl Kit {
 
     pub fn focused(&self) -> bool {
         win::has_focus(self.hwnd.get())
-    }
-
-    pub fn is_hovered(&self) -> bool {
-        self.hovered.get()
     }
 
     pub fn show_hover(&self) -> bool {
@@ -281,6 +282,9 @@ impl Default for Kit {
 /// Sent to a parent when a child's size should change (C#'s Parent.PerformLayout()).
 pub const WM_APP_LAYOUT: u32 = WM_APP + 2;
 
+/// Sent to a control whose accessible name or state changed (wParam: the state changed).
+pub const WM_APP_ACCESS: u32 = WM_APP + 4;
+
 /// A kit control: paints itself and reacts to input. Every method has a do-nothing default.
 pub trait KitControl: 'static {
     fn kit(&self) -> &Kit;
@@ -334,6 +338,21 @@ pub trait KitControl: 'static {
     fn cursor(&self, _x: i32, _y: i32) -> Option<windows_sys::core::PCWSTR> {
         None
     }
+    /// The MSAA role screen readers see, or `None` for a plain container.
+    fn accessible_role(&self) -> Option<u32> {
+        None
+    }
+    fn accessible_name(&self) -> String {
+        self.kit().accessible_name()
+    }
+    /// The current choice of a drop-down or segmented control.
+    fn accessible_value(&self) -> Option<String> {
+        None
+    }
+    /// For checkable controls (switches, chips): whether it is on.
+    fn accessible_checked(&self) -> Option<bool> {
+        None
+    }
     /// Any other message.
     fn message(&self, _hwnd: HWND, _msg: u32, _wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
         None
@@ -346,6 +365,7 @@ pub fn create<T: KitControl>(control: &Rc<T>, parent: HWND, x: i32, y: i32, widt
     let handler: Rc<dyn Wnd> = control.clone();
     let hwnd = win::create_child(parent, handler, x, y, width, height);
     control.kit().hwnd.set(hwnd);
+    annotate(control.as_ref());
     hwnd
 }
 
@@ -354,7 +374,16 @@ pub fn create_hidden<T: KitControl>(control: &Rc<T>, parent: HWND) -> HWND {
     let handler: Rc<dyn Wnd> = control.clone();
     let hwnd = win::create(win::KIT_CLASS, 0, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, parent, 0, 0, 0, 0, "", handler);
     control.kit().hwnd.set(hwnd);
+    annotate(control.as_ref());
     hwnd
+}
+
+/// Gives the control's window its accessible role, name and state.
+fn annotate<T: KitControl + ?Sized>(control: &T) {
+    if let Some(role) = control.accessible_role() {
+        let kit = control.kit();
+        crate::ui::access::annotate(kit.hwnd(), role, &control.accessible_name(), control.accessible_value().as_deref(), control.accessible_checked(), kit.focused(), kit.enabled());
+    }
 }
 
 /// Paints a control's content as WM_PAINT does, into `g` (also for snapshots and the harness).
@@ -480,6 +509,12 @@ impl<T: KitControl> Wnd for T {
                 self.on_child_layout();
                 Some(0)
             }
+            WM_APP_ACCESS => {
+                annotate(self);
+                crate::ui::access::changed(hwnd, wparam != 0);
+                Some(0)
+            }
+            WM_GETOBJECT if self.accessible_role().is_some() => crate::ui::access::get_object(hwnd, wparam, lparam as i32),
             WM_MOUSEMOVE => {
                 let (x, y) = win::point_of(lparam);
                 if !kit.tracking.get() {
@@ -599,6 +634,9 @@ impl<T: KitControl> Wnd for T {
                 }
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
+                if self.accessible_checked().is_some() {
+                    annotate(self);
+                }
                 kit.invalidate_ring();
                 self.on_focus_changed(msg == WM_SETFOCUS);
                 Some(0)

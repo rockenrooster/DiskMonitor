@@ -90,6 +90,7 @@ impl RulesSection {
     pub fn create(page: &Rc<SettingsPage>) -> Rc<RulesSection> {
         let filter = TextBox::new(true);
         filter.set_placeholder(strings::FILTER_RULES);
+        filter.kit().set_accessible_name(strings::FILTER_RULES);
         let chip = |text: &str| {
             let chip = Chip::new(text);
             chip.auto_toggle.set(false);
@@ -175,6 +176,8 @@ impl RulesSection {
             on: Cell::new(default_on),
             current: Cell::new(default_tier),
         });
+        row.switch.kit().set_accessible_name(title);
+        row.tier_drop.kit().set_accessible_name(title);
         let card_hwnd: HWND = self.card.kit.hwnd();
         for kit in [row.switch.kit(), row.tier_drop.kit(), row.reset.kit()] {
             kit.set_backdrop(control::surface);

@@ -112,6 +112,7 @@ impl Chip {
 
     pub fn set_on(&self, value: bool) {
         if self.on.replace(value) != value {
+            self.kit.notify_access(true);
             self.kit.invalidate();
             self.kit.request_parent_layout();
         }
@@ -128,19 +129,6 @@ impl Chip {
     pub fn set_severity(&self, level: Option<Level>) {
         self.severity.set(level);
         self.kit.invalidate();
-    }
-
-    pub fn set_icon(&self, icon: Option<IconName>) {
-        self.icon.set(icon);
-        self.kit.invalidate();
-    }
-
-    pub fn set_text(&self, text: &str) {
-        if *self.text.borrow() != text {
-            *self.text.borrow_mut() = text.to_string();
-            self.kit.invalidate();
-            self.kit.request_parent_layout();
-        }
     }
 
     pub fn preferred_width(&self) -> i32 {
@@ -215,6 +203,18 @@ pub fn render_chip(g: &mut Graphics, r: RECT, text: &str, count: Option<&str>, s
 }
 
 impl KitControl for Chip {
+    fn accessible_role(&self) -> Option<u32> {
+        Some(crate::ui::access::role::CHECK_BUTTON)
+    }
+
+    fn accessible_name(&self) -> String {
+        self.text.borrow().clone()
+    }
+
+    fn accessible_checked(&self) -> Option<bool> {
+        Some(self.is_on())
+    }
+
     fn kit(&self) -> &Kit {
         &self.kit
     }

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints, ScreenToClient, UpdateWindow};
+use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, MapWindowPoints, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, IsWindowEnabled, ReleaseCapture, SetCapture, SetFocus};
@@ -260,10 +260,6 @@ pub fn invalidate_rect(hwnd: HWND, rect: RECT) {
     if !hwnd.is_null() {
         unsafe { InvalidateRect(hwnd, &rect, 0) };
     }
-}
-
-pub fn update(hwnd: HWND) {
-    unsafe { UpdateWindow(hwnd) };
 }
 
 pub fn set_visible(hwnd: HWND, visible: bool) {
