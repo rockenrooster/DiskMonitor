@@ -3,6 +3,7 @@
 //! Expected failures (access denied, missing devices) are values, never panics.
 
 pub mod chkdsk;
+pub mod cli;
 pub mod drives;
 pub mod elevation;
 pub mod errlog;

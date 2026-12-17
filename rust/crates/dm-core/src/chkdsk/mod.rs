@@ -1,5 +1,50 @@
 //! CHKDSK: running it (elevated, through a helper), reading its progress, and proactive scans.
 
+pub mod helper;
+pub mod progress;
+pub mod runner;
+pub mod task;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+type CancelCallback = Box<dyn FnOnce() + Send>;
+
+/// A cancellation flag that also runs registered callbacks once (C#'s CancellationToken).
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<(AtomicBool, Mutex<Vec<CancelCallback>>)>);
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        if self.0.0.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let callbacks = std::mem::take(&mut *self.0.1.lock().unwrap_or_else(|e| e.into_inner()));
+        for callback in callbacks {
+            callback();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.0.load(Ordering::Acquire)
+    }
+
+    /// Runs `callback` on cancellation, or now if already cancelled.
+    pub fn register(&self, callback: impl FnOnce() + Send + 'static) {
+        let mut callbacks = self.0.1.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_cancelled() {
+            drop(callbacks);
+            callback();
+        } else {
+            callbacks.push(Box::new(callback));
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum ChkdskMode {
     /// Read-only check. On NTFS this is the online scan, which never takes the volume offline.
@@ -14,6 +59,10 @@ pub enum ChkdskMode {
 }
 
 impl ChkdskMode {
+    pub fn is_read_only(self) -> bool {
+        self == ChkdskMode::Scan
+    }
+
     pub const ALL: [ChkdskMode; 4] = [ChkdskMode::Scan, ChkdskMode::SpotFix, ChkdskMode::Fix, ChkdskMode::FixAndRecover];
 
     /// The C# enum name, as stored in state.json and sent over the helper pipe.
