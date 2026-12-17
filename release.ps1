@@ -14,34 +14,27 @@ function RunGit {
     }
 }
 
-function Get-VersionFromContent {
-    param([string]$Content, [string]$Source)
-
-    if ($Content -notmatch '<AssemblyVersion>(\d+)\.(\d+)\.(\d+)\.(\d+)</AssemblyVersion>') {
-        throw "AssemblyVersion not found in $Source"
+function Get-CurrentVersion {
+    $versionPath = Join-Path $PSScriptRoot "rust\VERSION"
+    $text = (Get-Content $versionPath -Raw).Trim()
+    if ($text -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+        throw "rust/VERSION must hold a version like 2.1.0.0"
     }
 
-    [version]"$($matches[1]).$($matches[2]).$($matches[3]).$($matches[4])"
-}
-
-function Get-CurrentVersion {
-    $csprojPath = Join-Path $PSScriptRoot "src\DiskMonitor\DiskMonitor.csproj"
-    Get-VersionFromContent (Get-Content $csprojPath -Raw) $csprojPath
+    [version]$text
 }
 
 function Set-ProjectVersion {
-    $csprojPath = Join-Path $PSScriptRoot "src\DiskMonitor\DiskMonitor.csproj"
-    $content = Get-Content $csprojPath -Raw
-    $content = $content -replace '<AssemblyVersion>.*?</AssemblyVersion>', "<AssemblyVersion>$Version</AssemblyVersion>"
-    $content = $content -replace '<FileVersion>.*?</FileVersion>', "<FileVersion>$Version</FileVersion>"
-    Set-Content $csprojPath -Value $content -NoNewline
+    # LF only: Set-Content would add CRLF and the file would show as changed.
+    $versionPath = Join-Path $PSScriptRoot "rust\VERSION"
+    [System.IO.File]::WriteAllText($versionPath, "$Version`n")
 }
 
 function Get-DefaultReleaseVersion {
     $current = Get-CurrentVersion
-    $headContent = git show HEAD:src/DiskMonitor/DiskMonitor.csproj 2>$null
+    $headContent = git show HEAD:rust/VERSION 2>$null
     if ($LASTEXITCODE -eq 0 -and $headContent) {
-        $headVersion = Get-VersionFromContent ($headContent -join "`n") "HEAD:src/DiskMonitor/DiskMonitor.csproj"
+        $headVersion = [version](($headContent -join "`n").Trim())
         if ($current -gt $headVersion) {
             return $current.ToString()
         }

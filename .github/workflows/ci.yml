@@ -10,41 +10,114 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
-      - name: Build
-        run: dotnet build DiskMonitor.sln -c Release -nologo
+
+      - name: Install Rust
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern 'channel = "([^"]+)"').Matches[0].Groups[1].Value
+          rustup toolchain install $channel --profile minimal --target x86_64-pc-windows-msvc
+
+      # Every cargo command runs inside rust/: Cargo reads .cargo/config.toml (the static C runtime)
+      # and rust-toolchain.toml from the current directory.
       - name: Test
-        run: dotnet test DiskMonitor.sln -c Release --no-build -nologo
-      - name: Self-check
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          $exe = "src\DiskMonitor\bin\Release\net10.0-windows\win-x64\DiskMonitor.exe"
-          $p = Start-Process $exe -ArgumentList '--self-check' -Wait -PassThru -NoNewWindow -RedirectStandardOutput selfcheck.txt
-          Get-Content selfcheck.txt
-          exit $p.ExitCode
-      - name: Publish the single-file executable
-        run: dotnet publish src/DiskMonitor/DiskMonitor.csproj -c Release -r win-x64 --self-contained false -o publish -p:PublishSingleFile=true -p:PublishReadyToRun=true -nologo
-      - name: Published executable starts
+        working-directory: rust
+        run: cargo test --locked -p dm-core
+
+      - name: Build
+        working-directory: rust
+        run: cargo build --release --locked -p dm-app
+
+      - name: No dynamic C runtime
         shell: pwsh
         run: |
-          # Framework-dependent: the executable runs on the .NET 10 Desktop Runtime installed on the PC
-          # (a prerequisite). The checks' own results depend on the runner's virtual disks, so only the
-          # report's presence is required here: a missing runtime stops the executable before it writes.
-          $report = Join-Path $env:RUNNER_TEMP "selfcheck-published.txt"
-          $p = Start-Process "publish\DiskMonitor.exe" -ArgumentList @("--self-check", "--output", "`"$report`"") -Wait -PassThru -NoNewWindow
+          $exe = "rust\target\release\DiskMonitor.exe"
+          $text = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          if ($text -match '(?i)vcruntime\d+\.dll|api-ms-win-crt-') { throw "DiskMonitor.exe links the C runtime dynamically." }
+          "DiskMonitor.exe: {0:N2} MB" -f ((Get-Item $exe).Length / 1MB)
+
+      - name: Executable starts
+        shell: pwsh
+        run: |
+          # The checks' own results depend on the runner's virtual disks, so only the report's presence
+          # is required here.
+          $report = Join-Path $env:RUNNER_TEMP "selfcheck.txt"
+          $p = Start-Process "rust\target\release\DiskMonitor.exe" -ArgumentList @("--self-check", "--output", "`"$report`"") -Wait -PassThru -NoNewWindow
           Get-Content $report
           if (-not (Select-String -Path $report -Pattern "Disk Monitor self-check" -Quiet)) { throw "The executable did not start (exit code $($p.ExitCode))" }
-          "Published executable started; self-check exit code $($p.ExitCode)"
+          "Executable started; self-check exit code $($p.ExitCode)"
+
+      - name: Screens render
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP "screens"
+          $p = Start-Process "rust\target\release\DiskMonitor.exe" -ArgumentList @("--render-screens", "`"$out`"", "--only", "overview") -Wait -PassThru -NoNewWindow
+          $count = @(Get-ChildItem $out -Filter *.png).Count
+          if ($p.ExitCode -ne 0 -or $count -lt 12) { throw "Rendering failed (exit code $($p.ExitCode), $count images)" }
+          "Rendered $count images"
+
       - name: Installer compiles
         shell: pwsh
         run: |
-          # Inno Setup is not installed on the development PC; compiling here catches script errors
-          # before a release tag does.
           choco install innosetup --no-progress -y | Out-Null
+          $publish = Join-Path $env:RUNNER_TEMP "publish"
+          New-Item -ItemType Directory -Path $publish -Force | Out-Null
+          Copy-Item "rust\target\release\DiskMonitor.exe" $publish
           $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue)?.Source ?? (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe")
-          & $iscc /Q "/DAppVersion=0.0.0.0" "/DSourceDir=$PWD\publish" "/DOutputDir=$env:RUNNER_TEMP\installer" installer\DiskMonitor.iss
+          $version = (Get-Content rust\VERSION -Raw).Trim()
+          & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$publish" "/DOutputDir=$env:RUNNER_TEMP\installer" installer\DiskMonitor.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
-          Get-Item "$env:RUNNER_TEMP\installer\DiskMonitor-Setup.exe" | ForEach-Object { "DiskMonitor-Setup.exe: {0:N1} MB" -f ($_.Length / 1MB) }
+          Get-Item "$env:RUNNER_TEMP\installer\DiskMonitor-Setup.exe" | ForEach-Object { "DiskMonitor-Setup.exe: {0:N2} MB" -f ($_.Length / 1MB) }
+
+      # The update path from the C# app: install the last C# release, then run this build's installer
+      # the way the C# updater does. The settings must survive and the executable must be replaced.
+      - name: .NET 10 Desktop Runtime for the C# release
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Upgrade from the C# release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP "old"
+          gh release download v2.0.0.4 --repo rockenrooster/DiskMonitor --pattern DiskMonitor-Setup.exe --dir $old
+          $data = Join-Path $env:LOCALAPPDATA "DiskMonitor"
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          # Non-default values the upgrade must keep.
+          Set-Content (Join-Path $data "settings.json") -Value '{"Theme":"Dark","HistoryDays":90,"CloseToTray":false}' -Encoding utf8NoBOM
+
+          $exe = Join-Path $env:ProgramFiles "DiskMonitor\DiskMonitor.exe"
+          $p = Start-Process (Join-Path $old "DiskMonitor-Setup.exe") -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The C# installer failed ($($p.ExitCode))" }
+          $before = (Get-Item $exe).VersionInfo.FileVersion
+          "Installed C# build: $before"
+          if ($before -ne "2.0.0.4") { throw "Expected the C# 2.0.0.4 build, found $before" }
+          Start-Sleep -Seconds 5
+
+          # The C# updater runs the new installer with these arguments.
+          $new = Join-Path $env:RUNNER_TEMP "installer\DiskMonitor-Setup.exe"
+          $p = Start-Process $new -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The Rust installer failed ($($p.ExitCode))" }
+          $version = (Get-Content rust\VERSION -Raw).Trim()
+          $after = (Get-Item $exe).VersionInfo.FileVersion
+          "Installed after the upgrade: $after"
+          if ($after -ne $version) { throw "Expected $version after the upgrade, found $after" }
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash "rust\target\release\DiskMonitor.exe").Hash) { throw "The installed executable is not this build" }
+
+          $settings = Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json
+          if ($settings.Theme -ne "Dark" -or $settings.HistoryDays -ne 90 -or $settings.CloseToTray -ne $false) { throw "Settings did not survive the upgrade: $($settings | ConvertTo-Json -Compress)" }
+          "Settings kept: Theme $($settings.Theme), HistoryDays $($settings.HistoryDays), CloseToTray $($settings.CloseToTray)"
+
+          $report = Join-Path $env:RUNNER_TEMP "selfcheck-installed.txt"
+          Start-Process $exe -ArgumentList @("--self-check", "--output", "`"$report`"") -Wait -NoNewWindow
+          if (-not (Select-String -Path $report -Pattern "Disk Monitor self-check" -Quiet)) { throw "The installed executable did not start" }
+
+          # Uninstall removes the program and what it registered.
+          $p = Start-Process (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+          Start-Sleep -Seconds 3
+          if (Test-Path $exe) { throw "Uninstall left DiskMonitor.exe behind" }
+          $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name DiskMonitor -ErrorAction SilentlyContinue
+          if ($run) { throw "Uninstall left the Run value behind" }
+          "Upgrade and uninstall verified"

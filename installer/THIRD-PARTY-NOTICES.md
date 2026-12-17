@@ -1,17 +1,26 @@
 # Third-party notices
 
-`DiskMonitor.exe` starts through the .NET application host, part of .NET, licensed under the MIT
-licence below. Disk Monitor runs on the .NET 10 Desktop Runtime installed on this PC; the runtime is
-not part of Disk Monitor and comes with its own licence terms.
+`DiskMonitor.exe` is written in Rust and contains code from the open-source components below. Each is
+used under the MIT licence (several are also offered under the Apache License 2.0 or the Unlicense; the
+MIT terms are the ones chosen here). The C runtime is linked statically from Microsoft Visual C++,
+whose licence permits this redistribution.
 
-## .NET application host: LICENSE.TXT
+| Component | Version | Copyright |
+|---|---|---|
+| Rust standard library | 1.96.0 | The Rust Project Contributors |
+| serde, serde_core | 1.0.230 | Erick Tryzelaar and David Tolnay |
+| serde_json | 1.0.157 | Erick Tryzelaar and David Tolnay |
+| itoa | 1.0.19 | David Tolnay |
+| zmij | 1.0.23 | David Tolnay |
+| memchr | 2.8.4 | 2015 Andrew Gallant |
+| windows-sys, windows-link | 0.101.0 | Microsoft Corporation |
+
+## MIT licence
 
 ```text
 The MIT License (MIT)
 
-Copyright (c) .NET Foundation and Contributors
-
-All rights reserved.
+Copyright (c) the copyright holders listed above
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -3,7 +3,7 @@
 #define AppVersion "0.0.0.0"
 #endif
 #ifndef SourceDir
-#define SourceDir "..\src\DiskMonitor\obj\script-publish"
+#define SourceDir "..\rust\target\publish"
 #endif
 #ifndef OutputDir
 #define OutputDir "..\artifacts"
@@ -20,7 +20,7 @@ DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=DiskMonitor-Setup
-SetupIconFile=..\src\DiskMonitor\Assets\DiskMonitor.ico
+SetupIconFile=..\rust\crates\dm-app\assets\DiskMonitor.ico
 UninstallDisplayIcon={app}\DiskMonitor.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -66,24 +66,3 @@ Filename: "{app}\DiskMonitor.exe"; Parameters: "--elevated-op unregister-all-tas
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\DiskMonitor\Updates"
-
-[Code]
-// Disk Monitor runs on the .NET 10 Desktop Runtime (x64), a prerequisite this installer does not carry.
-// Without it Setup stops before changing anything; a silent update leaves the installed version in place.
-function DesktopRuntimeInstalled: Boolean;
-var
-  FindRec: TFindRec;
-begin
-  Result := FindFirst(ExpandConstant('{commonpf64}\dotnet\shared\Microsoft.WindowsDesktop.App\10.*'), FindRec);
-  if Result then
-    FindClose(FindRec);
-end;
-
-function InitializeSetup: Boolean;
-begin
-  Result := DesktopRuntimeInstalled;
-  if not Result then
-    SuppressibleMsgBox('Disk Monitor needs the .NET 10 Desktop Runtime (x64).' + #13#10 + #13#10 +
-      'Install it from https://dotnet.microsoft.com/download/dotnet/10.0, then run Setup again.',
-      mbCriticalError, MB_OK, IDOK);
-end;
