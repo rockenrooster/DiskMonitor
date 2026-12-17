@@ -4,6 +4,7 @@
 
 pub mod chkdsk;
 pub mod cli;
+pub mod demo;
 pub mod drives;
 pub mod elevation;
 pub mod errlog;
@@ -14,6 +15,8 @@ pub mod json;
 pub mod notify;
 pub mod paths;
 pub mod priority;
+pub mod selfcheck;
+pub mod services;
 pub mod settings;
 pub mod startup;
 pub mod state;
