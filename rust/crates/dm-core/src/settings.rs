@@ -1,10 +1,15 @@
 //! User settings, stored as `settings.json` in the C# app's format (PascalCase names).
 
+use std::sync::{Arc, RwLock};
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::events::Tier;
 use crate::json::{self, CiMap, null_default};
 use crate::{errlog, paths};
+
+/// Settings shared between threads: the UI changes them, the monitors read them.
+pub type SharedSettings = Arc<RwLock<AppSettings>>;
 
 /// How one severity tier notifies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

@@ -1,5 +1,10 @@
 //! Disk events: problems read from the Windows event logs or raised by Disk Monitor's own checks.
 
+pub mod monitor;
+pub mod resolver;
+pub mod rules;
+pub mod store;
+
 use std::fmt;
 
 use serde::de::{self, Visitor};
