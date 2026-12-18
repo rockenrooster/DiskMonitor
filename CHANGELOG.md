@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- Disk Monitor is now a native Rust program. It no longer needs the .NET 10 Desktop Runtime, the download is under 2 MB, and in the notification area it uses about 2 MB of private memory instead of 27 MB, with a quarter of the handles. The window opens in about 0.2 s and looks the same as before.
+- Add upcoming user-visible changes here before tagging a release.
+
+## 2.1.0.0 - 2026-12-17
+
+- Disk Monitor is now a native Rust program. It no longer needs the .NET 10 Desktop Runtime, the installer is under 3 MB, and in the notification area it uses about 2 MB of private memory instead of 27 MB, with a quarter of the handles. The window opens in about 0.2 s and looks the same as before.
 - Updating from 2.0 installs it in place: the same folder, settings, read and scan history, start-up entry and notifications.
 - A portable copy no longer offers to install a release older than itself.
 - Screen readers announce the name, role and state of every button, switch, list and card, also through UI Automation (Narrator).
