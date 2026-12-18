@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/DiskMonitor/Assets/DiskMonitor.png" alt="Disk Monitor logo" width="96">
+  <img src="docs/DiskMonitor.png" alt="Disk Monitor logo" width="96">
 </p>
 
 <h1 align="center">Disk Monitor</h1>

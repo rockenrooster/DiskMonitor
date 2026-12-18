@@ -1,22 +1,29 @@
-# Regenerates src\DiskMonitor\Assets\DiskMonitor.ico from the icon drawn in code (IconArt).
-# Builds the project, then runs DiskMonitor.exe --make-icon with the asset path.
+# Regenerates rust\crates\dm-app\assets\DiskMonitor.ico from the icon drawn in code (icon_art.rs).
+# Builds the app, then runs DiskMonitor.exe --make-icon with the asset path.
 
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path $PSScriptRoot -Parent
-$project = Join-Path $root "src\DiskMonitor\DiskMonitor.csproj"
-$icon = Join-Path $root "src\DiskMonitor\Assets\DiskMonitor.ico"
+$rust = Join-Path $root "rust"
+$icon = Join-Path $rust "crates\dm-app\assets\DiskMonitor.ico"
 
-& dotnet build $project -c Release -nologo -v q
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet build failed"
+# Cargo reads rust\.cargo\config.toml from the current directory.
+Push-Location $rust
+try {
+    & cargo build --release -p dm-app
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build failed"
+    }
+}
+finally {
+    Pop-Location
 }
 
-$exe = Join-Path $root "src\DiskMonitor\bin\Release\net10.0-windows\win-x64\DiskMonitor.exe"
+$exe = Join-Path $rust "target\release\DiskMonitor.exe"
 $process = Start-Process $exe -ArgumentList @("--make-icon", "`"$icon`"") -Wait -PassThru -NoNewWindow
 if ($process.ExitCode -ne 0) {
     throw "DiskMonitor.exe --make-icon failed with exit code $($process.ExitCode)"
 }
 
 Write-Host "Wrote $icon" -ForegroundColor Green
-Write-Host "Rebuild the project so the executable embeds the new icon."
+Write-Host "Rebuild the app so the executable embeds the new icon."
