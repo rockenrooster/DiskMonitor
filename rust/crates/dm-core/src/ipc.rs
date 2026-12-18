@@ -98,12 +98,18 @@ pub fn connect(name: &str, access: u32, flags: u32, timeout: Duration) -> Option
 
 /// Sends a message to the running instance. False if none answered in time.
 pub fn try_send(message: &str, timeout_ms: u64) -> bool {
-    let Some(pipe) = connect(&pipe_name(), GENERIC_WRITE, FILE_FLAG_OVERLAPPED, Duration::from_millis(timeout_ms)) else {
-        return false;
-    };
+    send(message, timeout_ms).is_some()
+}
+
+/// Sends a message to the running instance and returns that process's id (0 when Windows does
+/// not say). `None` if no instance answered in time.
+pub fn send(message: &str, timeout_ms: u64) -> Option<u32> {
+    let pipe = connect(&pipe_name(), GENERIC_WRITE, FILE_FLAG_OVERLAPPED, Duration::from_millis(timeout_ms))?;
+    let mut process_id = 0;
+    unsafe { windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId(pipe.raw(), &mut process_id) };
     let pipe = OverlappedPipe::wrap(pipe, None);
     let line = format!("{}\n", message.replace("\r\n", " ").replace(['\r', '\n'], " "));
-    pipe.write(line.as_bytes(), 4000)
+    pipe.write(line.as_bytes(), 4000).then_some(process_id)
 }
 
 /// A manual-reset event used to stop pipe waits from another thread.

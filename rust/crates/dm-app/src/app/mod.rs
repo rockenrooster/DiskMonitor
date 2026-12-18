@@ -15,7 +15,7 @@ use dm_core::services::AppServices;
 use dm_core::{cli, errlog, ipc, paths, startup, strings, time};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT, VK_TAB};
 use windows_sys::Win32::UI::Shell::*;
@@ -68,7 +68,20 @@ pub fn run(args: &[String]) -> i32 {
         if !mutex.is_null() {
             unsafe { CloseHandle(mutex) };
         }
-        return if ipc::try_send(&command, 3000) { 0 } else { 1 };
+        let sent = ipc::send(&command, 3000);
+        if command == "exit"
+            && let Some(process_id) = sent.filter(|&id| id != 0)
+        {
+            // The uninstaller deletes the program right after this: return once the instance is gone.
+            unsafe {
+                let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, process_id);
+                if !process.is_null() {
+                    WaitForSingleObject(process, 15_000);
+                    CloseHandle(process);
+                }
+            }
+        }
+        return if sent.is_some() { 0 } else { 1 };
     }
     if command == "exit" {
         unsafe { CloseHandle(mutex) };
