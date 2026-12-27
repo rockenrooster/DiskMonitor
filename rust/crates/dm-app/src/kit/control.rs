@@ -60,6 +60,8 @@ pub struct Kit {
     tracking: Cell<bool>,
     mouse_down: Cell<bool>,
     last_click: Cell<(u32, i32, i32)>,
+    /// The disabled child under the pointer, whose tooltip this window shows.
+    disabled_child: Cell<HWND>,
 }
 
 impl Kit {
@@ -78,6 +80,7 @@ impl Kit {
             tracking: Cell::new(false),
             mouse_down: Cell::new(false),
             last_click: Cell::new((0, 0, 0)),
+            disabled_child: Cell::new(std::ptr::null_mut()),
         }
     }
 
@@ -522,6 +525,11 @@ impl<T: KitControl> Wnd for T {
                     unsafe { TrackMouseEvent(&mut track) };
                     kit.tracking.set(true);
                 }
+                let disabled = win::disabled_child_at(hwnd, x, y);
+                if kit.disabled_child.replace(disabled) != disabled {
+                    crate::kit::popups::hide_tooltip(hwnd);
+                    kit.reset_hover();
+                }
                 if kit.interactive {
                     let (w, h) = win::client_size(hwnd);
                     let inside = x >= 0 && y >= 0 && x < w && y < h;
@@ -537,6 +545,7 @@ impl<T: KitControl> Wnd for T {
             }
             WM_MOUSELEAVE => {
                 kit.tracking.set(false);
+                kit.disabled_child.set(std::ptr::null_mut());
                 crate::kit::popups::hide_tooltip(hwnd);
                 if kit.interactive {
                     kit.hovered.set(false);
@@ -551,7 +560,12 @@ impl<T: KitControl> Wnd for T {
                 Some(0)
             }
             WM_MOUSEHOVER => {
-                if let Some(text) = self.hover_text().filter(|t| !t.is_empty()) {
+                let (x, y) = win::point_of(lparam);
+                let text = match win::handler(win::disabled_child_at(hwnd, x, y)) {
+                    Some(child) => child.tooltip(),
+                    None => self.hover_text(),
+                };
+                if let Some(text) = text.filter(|t| !t.is_empty()) {
                     crate::kit::popups::show_tooltip(hwnd, &text);
                 }
                 Some(0)
@@ -683,6 +697,10 @@ impl<T: KitControl> Wnd for T {
 
     fn is_tab_stop(&self) -> bool {
         self.kit().tab_stop.get()
+    }
+
+    fn tooltip(&self) -> Option<String> {
+        self.hover_text()
     }
 }
 

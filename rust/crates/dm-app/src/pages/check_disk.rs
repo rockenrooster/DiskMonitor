@@ -6,13 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use dm_core::chkdsk::service::ChkdskService;
+use dm_core::chkdsk::service::{ChkdskService, OutputMark};
 use dm_core::chkdsk::{ChkdskMode, ChkdskOutcome, ScanTrigger, runner, task};
 use dm_core::drives::VolumeInfo;
 use dm_core::services::AppServices;
 use dm_core::settings::ROUTINE_SCAN_CHOICES;
 use dm_core::state::ScanRecord;
-use dm_core::{elevation, format, paths, strings};
+use dm_core::{elevation, format, paths, strings, time};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH, HDC, SetBkColor, SetTextColor};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP};
@@ -192,7 +192,10 @@ impl CheckDiskPage {
             return;
         };
         *self.selected.borrow_mut() = Some(volume.clone());
-        if let Some(reason) = reason {
+        let can_scan = self.services().drives.current().find_volume(Some(&volume)).is_some_and(|v| v.supports_chkdsk());
+        if reason.is_some() && !can_scan {
+            self.hide_offer(); // an earlier one for another volume would read as the answer to this one
+        } else if let Some(reason) = reason {
             *self.offer_volume.borrow_mut() = Some(volume.clone());
             let text = match reason.reported_utc {
                 Some(reported) => strings::offer_damage(&volume, reported),
@@ -413,7 +416,8 @@ impl CheckDiskPage {
         let dpi = k.dpi();
         let body = k.font(FontRole::Body);
         if !selectable {
-            draw::text(g, strings::REFS_REPAIRS_ITSELF, &body, x, cy, t.text_disabled);
+            let why = if volume.foreign_driver { strings::POOL_OR_VIRTUAL } else { strings::REFS_REPAIRS_ITSELF };
+            draw::text(g, why, &body, x, cy, t.text_disabled);
             return;
         }
         let chkdsk = &self.services().chkdsk;
@@ -433,12 +437,15 @@ impl CheckDiskPage {
             draw::text(g, strings::NEVER_SCANNED, &body, x + 24.0 * s, cy, color);
             return;
         };
-        let (word, level) = if record.outcome == "Failed" {
-            (strings::PILL_COULD_NOT_RUN, Level::Critical)
-        } else if record.clean {
-            (strings::PILL_CLEAN, Level::Ok)
-        } else {
-            (strings::PILL_PROBLEMS, Level::High)
+        let (word, level) = match record.outcome() {
+            ChkdskOutcome::Failed => (strings::PILL_COULD_NOT_RUN, Level::Critical),
+            ChkdskOutcome::Scheduled if time::last_start().is_some_and(|start| record.time_utc < start) => {
+                draw::text(g, strings::WAS_DUE_AT_RESTART, &body, x, cy, if on_selected { t.on_selected } else { t.text2 });
+                return;
+            }
+            ChkdskOutcome::Scheduled => (strings::PILL_SCHEDULED, Level::Low),
+            _ if record.clean => (strings::PILL_CLEAN, Level::Ok),
+            _ => (strings::PILL_PROBLEMS, Level::High),
         };
         let width = badges::pill(g, x, cy - 10.0 * s, word, level, dpi, false);
         draw::text(g, &format::recent_date(record.time_utc, false, None), &body, x + width as f32 + 8.0 * s, cy, if on_selected { t.on_selected } else { t.text2 });
@@ -635,8 +642,9 @@ struct ScanCard {
     brush: Cell<HBRUSH>,
     copy: Rc<Button>,
     stop: Rc<Button>,
+    /// The output the console shows: up to where, and how many lines.
+    mark: Cell<OutputMark>,
     lines: Cell<usize>,
-    output: RefCell<Vec<String>>,
     animating: Cell<bool>,
 }
 
@@ -663,8 +671,8 @@ impl ScanCard {
             brush: Cell::new(std::ptr::null_mut()),
             copy,
             stop,
+            mark: Cell::new(OutputMark::default()),
             lines: Cell::new(0),
-            output: RefCell::new(Vec::new()),
             animating: Cell::new(false),
         });
         card.kit.set_tab_stop(false);
@@ -694,6 +702,8 @@ impl ScanCard {
             )
         };
         self.console.set(console);
+        // An EDIT takes 32,767 characters unless told otherwise; a scan of a large volume prints more.
+        unsafe { SendMessageW(console, windows_sys::Win32::UI::Controls::EM_SETLIMITTEXT, 0x7FFF_FFFE, 0) };
         control::create_hidden(&self.copy, hwnd);
         control::create_hidden(&self.stop, hwnd);
         self.apply_font();
@@ -762,32 +772,31 @@ impl ScanCard {
         RECT { left: x, top: y, right: x + w, bottom: y + h }
     }
 
-    /// Feeds the console with the new lines only (all of them again when the buffer was trimmed)
-    /// and updates the state.
+    /// Feeds the console with the new lines only (or all that are left, after another run started or
+    /// the oldest were dropped) and updates the state.
     fn refresh(&self) {
         let Some(page) = self.page.upgrade() else {
             return;
         };
         let chkdsk = page.services().chkdsk.clone();
-        let output = chkdsk.output();
         let console = self.console.get();
-        if output.len() < self.lines.get() {
+        let (mark, replace, new) = chkdsk.output_after(self.mark.get());
+        self.mark.set(mark);
+        if replace {
             win::set_title(console, "");
             self.lines.set(0);
         }
-        if output.len() > self.lines.get() {
-            let lines = self.lines.get();
-            let text = format!("{}{}", if lines > 0 { "\r\n" } else { "" }, output[lines..].join("\r\n"));
+        if !new.is_empty() {
+            let text = format!("{}{}", if self.lines.get() > 0 { "\r\n" } else { "" }, new.join("\r\n"));
             unsafe {
                 let length = GetWindowTextLengthW(console) as usize;
                 SendMessageW(console, windows_sys::Win32::UI::Controls::EM_SETSEL, length, length as isize);
                 let wide = dm_core::win::to_wide(&text);
                 SendMessageW(console, windows_sys::Win32::UI::Controls::EM_REPLACESEL, 0, wide.as_ptr() as isize);
             }
-            self.lines.set(output.len());
+            self.lines.set(self.lines.get() + new.len());
         }
-        let has_output = !output.is_empty();
-        *self.output.borrow_mut() = output;
+        let has_output = self.lines.get() > 0;
         let shows = self.shows_run();
         let running = chkdsk.is_running();
         self.empty.kit().set_visible(!shows);
@@ -836,7 +845,7 @@ impl ScanCard {
     }
 
     fn copy_output(&self) {
-        let output = self.output.borrow().join("\r\n");
+        let output = self.chkdsk().map(|c| c.output().join("\r\n")).unwrap_or_default();
         if output.is_empty() {
             return;
         }
@@ -917,7 +926,7 @@ impl KitControl for ScanCard {
             draw::text_max(g, &strings::run_subline(mode, chkdsk.run_started_utc(), chkdsk.running_trigger()), &caption, 16.0 * s, SUBLINE_Y as f32 * s, t.text2, text_width);
             self.paint_progress(g, &chkdsk);
         } else if let Some(result) = chkdsk.last_result() {
-            draw::text_max(g, &strings::run_heading(&result.volume, !result.mode.is_read_only()), &subtitle, 16.0 * s, HEADING_Y as f32 * s, t.text, text_width);
+            draw::text_max(g, &strings::finished_heading(&result.volume, !result.mode.is_read_only()), &subtitle, 16.0 * s, HEADING_Y as f32 * s, t.text, text_width);
             draw::text_max(g, &strings::run_subline(result.mode, result.started_utc, result.trigger), &caption, 16.0 * s, SUBLINE_Y as f32 * s, t.text2, text_width);
         }
         let inset = self.console_inset();
@@ -926,7 +935,7 @@ impl KitControl for ScanCard {
         if t.is_high_contrast {
             draw::stroke_rounded(g, rect, 4.0 * s, t.stroke, s);
         }
-        if self.output.borrow().is_empty() {
+        if self.lines.get() == 0 {
             draw::text_centered(g, strings::CONSOLE_EMPTY, &k.font(FontRole::Body), rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, t.text2);
         }
     }

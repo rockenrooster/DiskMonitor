@@ -100,7 +100,7 @@ pub fn run(args: &[String]) -> i32 {
     for volume in &drives.volumes {
         let _ = writeln!(
             out,
-            "       {} '{}' {} | {} free of {} | dirty {} | disks [{}] | {} | system {} | removable {}",
+            "       {} '{}' {} | {} free of {} | dirty {} | disks [{}] | {} | system {} | removable {} | foreign driver {}",
             volume.letter,
             volume.label,
             volume.file_system,
@@ -110,7 +110,8 @@ pub fn run(args: &[String]) -> i32 {
             volume.disk_numbers.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(","),
             volume.nt_device,
             if volume.is_system { "True" } else { "False" },
-            if volume.removable { "True" } else { "False" }
+            if volume.removable { "True" } else { "False" },
+            if volume.foreign_driver { "True" } else { "False" }
         );
     }
 

@@ -1118,7 +1118,9 @@ impl SectionView for UpdatesSection {
     }
 
     fn on_refresh(&self, reasons: u32) {
-        if reasons & (reason::SETTINGS | reason::UPDATES) != 0 {
+        // A run holds updates back: its start and end matter here, its progress does not.
+        let run_changed = reasons & reason::CHKDSK != 0 && self.card.chkdsk_running.get() != self.base.services().chkdsk.is_running();
+        if reasons & (reason::SETTINGS | reason::UPDATES) != 0 || run_changed {
             self.reload();
         }
     }
@@ -1160,6 +1162,8 @@ pub struct UpdateCard {
     auto: Rc<Switch>,
     failure: RefCell<Option<String>>,
     working: Cell<bool>,
+    /// Whether a scan or repair was running at the last reload.
+    chkdsk_running: Cell<bool>,
 }
 
 impl UpdateCard {
@@ -1172,7 +1176,7 @@ impl UpdateCard {
         let notes = Link::new();
         notes.set_text(strings::RELEASE_NOTES);
         notes.role.set(FontRole::Body);
-        let card = Rc::new(UpdateCard { kit: Kit::interactive(), section, check, download, install, notes, auto: Switch::new(), failure: RefCell::new(None), working: Cell::new(false) });
+        let card = Rc::new(UpdateCard { kit: Kit::interactive(), section, check, download, install, notes, auto: Switch::new(), failure: RefCell::new(None), working: Cell::new(false), chkdsk_running: Cell::new(false) });
         card.kit.set_tab_stop(false);
         card.kit.set_backdrop(control::bg);
         card
@@ -1238,12 +1242,18 @@ impl UpdateCard {
         let updates = &services.updates;
         let result = updates.last_result();
         let working = self.working.get();
+        // Installing ends the app, and CHKDSK with it: not during a scan or a repair.
+        let scanning = services.chkdsk.is_running();
+        self.chkdsk_running.set(scanning);
+        for button in [&self.download, &self.install] {
+            *button.disabled_reason.borrow_mut() = scanning.then(|| strings::UPDATE_WAITS_FOR_SCAN.to_string());
+        }
         self.check.set_busy(updates.is_checking());
         self.check.kit().set_enabled(!working && !updates.is_downloading());
         self.download.kit().set_visible(result.as_ref().is_some_and(|r| r.can_download));
-        self.download.kit().set_enabled(!working && !updates.is_checking());
+        self.download.kit().set_enabled(!working && !updates.is_checking() && !scanning);
         self.install.kit().set_visible(!paths::is_installed_build() && result.as_ref().is_some_and(|r| r.can_install));
-        self.install.kit().set_enabled(!working && !updates.is_checking());
+        self.install.kit().set_enabled(!working && !updates.is_checking() && !scanning);
         self.auto.set_checked(services.settings().auto_check_updates);
         if let Some(section) = self.section.upgrade() {
             section.base.relayout();
@@ -1280,7 +1290,7 @@ impl UpdateCard {
     /// Downloads the signed update (or installer), has it verified and started, then exits for it.
     fn install(&self, installer: bool) {
         let services = self.services();
-        if self.working.get() || services.demo_mode {
+        if self.working.get() || services.demo_mode || services.chkdsk.is_running() {
             return;
         }
         self.working.set(true);
@@ -1289,7 +1299,10 @@ impl UpdateCard {
         std::thread::spawn(move || {
             let updates = &services.updates;
             let downloaded = if installer { updates.download_installer() } else { updates.download_latest() };
-            let result = downloaded.and_then(|path| updates.install_downloaded_update(&path));
+            let result = downloaded.and_then(|path| {
+                // One may have started during the download.
+                if services.chkdsk.is_running() { Err(dm_core::Error::msg(strings::UPDATE_WAITS_FOR_SCAN)) } else { updates.install_downloaded_update(&path) }
+            });
             let outcome = result.map_err(|e| e.to_string());
             win::post(move || {
                 with_page(|page| page.update_installed(outcome));

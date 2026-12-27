@@ -47,6 +47,11 @@ pub trait Wnd {
     fn is_tab_stop(&self) -> bool {
         false
     }
+
+    /// The tooltip to show for this window now.
+    fn tooltip(&self) -> Option<String> {
+        None
+    }
 }
 
 pub fn instance() -> windows_sys::Win32::Foundation::HINSTANCE {
@@ -343,6 +348,13 @@ pub fn client_to_screen(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
 
 pub fn parent(hwnd: HWND) -> HWND {
     unsafe { GetParent(hwnd) }
+}
+
+/// The disabled child at a point of the window's client area, or null. Windows hands the mouse
+/// messages of a disabled window to its parent, so only the parent can show its tooltip.
+pub fn disabled_child_at(hwnd: HWND, x: i32, y: i32) -> HWND {
+    let child = unsafe { ChildWindowFromPointEx(hwnd, POINT { x, y }, CWP_SKIPINVISIBLE) };
+    if child == hwnd || is_enabled(child) { std::ptr::null_mut() } else { child }
 }
 
 /// The top-level window that contains `hwnd`.

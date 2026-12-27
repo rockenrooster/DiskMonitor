@@ -446,6 +446,7 @@ pub fn scan_finished(services: &AppServices, outcome: ChkdskOutcome) {
         outcome,
         trigger: ScanTrigger::User,
         started_utc: started,
+        no_helper: false,
     };
     services.chkdsk.load_preview(&format!("{volume} /scan"), &output, None, Some(result), "", Some(started), None);
 }
@@ -501,7 +502,7 @@ pub fn many_events(services: &AppServices, count: usize, seed: i32) {
     services.events.replace_log_events(events, UtcTime::MIN);
 }
 
-/// Adds a ReFS volume, which the Check Disk table shows as inert.
+/// Adds a ReFS volume and a drive pool, which the Check Disk table shows as inert.
 pub fn add_refs_volume(services: &AppServices) {
     let mut snapshot = (*services.drives.current()).clone();
     snapshot.volumes.push(VolumeInfo {
@@ -512,6 +513,17 @@ pub fn add_refs_volume(services: &AppServices) {
         free_bytes: TB,
         disk_numbers: vec![3],
         nt_device: r"\Device\HarddiskVolume13".into(),
+        ..Default::default()
+    });
+    snapshot.volumes.push(VolumeInfo {
+        letter: "H:".into(),
+        label: "Pool".into(),
+        file_system: "NTFS".into(),
+        total_bytes: 8 * TB,
+        free_bytes: 3 * TB,
+        disk_numbers: vec![4],
+        nt_device: r"\Device\HarddiskVolume14".into(),
+        foreign_driver: true,
         ..Default::default()
     });
     services.drives.set_snapshot(snapshot);

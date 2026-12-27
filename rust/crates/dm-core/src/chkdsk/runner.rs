@@ -10,6 +10,7 @@ use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
 use super::{Cancel, ChkdskMode, progress};
+use crate::drives::native;
 use crate::strings;
 use crate::win::registry::{Hive, RegKey, View};
 use crate::win::{Handle, from_wide_nul, to_wide};
@@ -18,12 +19,16 @@ use crate::win::{Handle, from_wide_nul, to_wide};
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum RunError {
     Cancelled,
-    Failed { message: String, declined: bool },
+    /// The administrator prompt was declined; nothing ran.
+    Declined,
+    /// The elevated helper did not start or answer, so another volume would go the same way.
+    NoHelper(String),
+    Failed(String),
 }
 
 impl RunError {
     pub fn failed(message: impl Into<String>) -> Self {
-        RunError::Failed { message: message.into(), declined: false }
+        RunError::Failed(message.into())
     }
 }
 
@@ -94,9 +99,38 @@ pub fn run(
 ) -> Result<i32, RunError> {
     let letter = normalize_volume(Some(volume)).ok_or_else(|| RunError::failed(strings::ERROR_NOT_DRIVE_LETTER))?;
     let file_system = ready_file_system(&letter).ok_or_else(|| RunError::failed(strings::error_volume_unavailable(&letter)))?;
+    if native::is_foreign_ntfs(&letter, &file_system) {
+        return Err(RunError::failed(strings::ERROR_FOREIGN_DRIVER));
+    }
     let arguments = build_arguments(&letter, mode, more_resources, &file_system)?;
-    let mut child = Command::new(format!(r"{}\chkdsk.exe", system_directory()))
-        .raw_arg(&arguments)
+    let mut command = Command::new(format!(r"{}\chkdsk.exe", system_directory()));
+    command.raw_arg(&arguments);
+    // A repair on a volume in use asks one or two yes/no questions. Policy: never force a
+    // dismount, always accept "check at the next restart". A volume that cannot be dismounted
+    // (system or page file) is only asked the second question.
+    let answers: &[u8] = if mode.is_read_only() {
+        b""
+    } else if cannot_dismount(&letter) {
+        b"Y\r\n"
+    } else {
+        b"N\r\nY\r\n"
+    };
+    run_child(command, mode.is_read_only(), answers, &|| on_started(&format!("chkdsk {arguments}")), on_line, on_progress, cancel)
+}
+
+/// Runs a prepared command to its end and returns its exit code. Only a `stoppable` one, a read-only
+/// scan, ends when it is cancelled: a repair stopped half-way can leave the volume worse than it was,
+/// so it runs on even when the app that asked for it is gone.
+fn run_child(
+    mut command: Command,
+    stoppable: bool,
+    answers: &[u8],
+    on_started: &dyn Fn(),
+    on_line: &(dyn Fn(&str) + Sync),
+    on_progress: &dyn Fn(&str),
+    cancel: &Cancel,
+) -> Result<i32, RunError> {
+    let mut child = command
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -104,21 +138,17 @@ pub fn run(
         .spawn()
         .map_err(|_| RunError::failed(strings::ERROR_CHKDSK_NO_START))?;
 
-    let terminate = Handle::new(unsafe { OpenProcess(PROCESS_TERMINATE, 0, child.id()) });
-    let terminate_raw = terminate.raw() as usize;
-    cancel.register(move || unsafe {
-        TerminateProcess(terminate_raw as _, 1);
-    });
+    if stoppable {
+        // The callback owns the handle, so it can never end another process that got its number.
+        let process = Handle::new(unsafe { OpenProcess(PROCESS_TERMINATE, 0, child.id()) });
+        cancel.register(move || unsafe {
+            TerminateProcess(process.raw(), 1);
+        });
+    }
 
-    on_started(&format!("chkdsk {arguments}"));
+    on_started();
 
-    // A repair on a volume in use asks one or two yes/no questions. Policy: never force a
-    // dismount, always accept "check at the next restart". A volume that cannot be dismounted
-    // (system or page file) is only asked the second question.
-    if let Some(mut stdin) = child.stdin.take()
-        && !matches!(mode, ChkdskMode::Scan)
-    {
-        let answers: &[u8] = if cannot_dismount(&letter) { b"Y\r\n" } else { b"N\r\nY\r\n" };
+    if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(answers); // chkdsk may exit before reading its input
     }
 
@@ -141,8 +171,7 @@ pub fn run(
         }
     });
     let status = child.wait().map_err(|_| RunError::failed(strings::ERROR_CHKDSK_NO_START))?;
-    drop(terminate);
-    if cancel.is_cancelled() {
+    if stoppable && cancel.is_cancelled() {
         return Err(RunError::Cancelled);
     }
     Ok(status.code().unwrap_or(-1))
@@ -266,6 +295,27 @@ mod tests {
         assert_eq!(build_arguments("C:", ChkdskMode::FixAndRecover, false, "NTFS").unwrap(), "C: /r");
         assert!(build_arguments("C:", ChkdskMode::Scan, false, "ReFS").is_err());
         assert!(build_arguments("E:", ChkdskMode::SpotFix, false, "FAT32").is_err());
+    }
+
+    /// Runs a harmless command that takes a second and then prints "done", cancelling it at once.
+    fn run_cancelled(stoppable: bool) -> (Result<i32, RunError>, Vec<String>) {
+        let mut command = Command::new("cmd.exe");
+        command.raw_arg("/d /c \"ping -n 2 127.0.0.1 >nul & echo done\"");
+        let lines = std::sync::Mutex::new(Vec::new());
+        let cancel = Cancel::new();
+        let stop = cancel.clone();
+        let result = run_child(command, stoppable, b"", &|| stop.cancel(), &|l| lines.lock().unwrap().push(l.to_string()), &|_| {}, &cancel);
+        (result, lines.into_inner().unwrap())
+    }
+
+    #[test]
+    fn a_cancelled_scan_stops() {
+        assert_eq!(run_cancelled(true), (Err(RunError::Cancelled), Vec::new()));
+    }
+
+    #[test]
+    fn a_repair_runs_to_its_end_whoever_cancels() {
+        assert_eq!(run_cancelled(false), (Ok(0), vec!["done".to_string()]));
     }
 
     #[test]

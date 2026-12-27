@@ -4,7 +4,10 @@
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{GENERIC_READ, HANDLE};
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeNameForVolumeMountPointW, OPEN_EXISTING, QueryDosDeviceW};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeNameForVolumeMountPointW,
+    OPEN_EXISTING, QueryDosDeviceW, SYNCHRONIZE,
+};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Power::GetDevicePowerState;
 
@@ -35,6 +38,22 @@ const PROPERTY_QUERY_HEADER_LENGTH: usize = 8; // STORAGE_PROPERTY_QUERY up to A
 const PROTOCOL_DATA_LENGTH: usize = 40; // STORAGE_PROTOCOL_SPECIFIC_DATA
 const PROTOCOL_DESCRIPTOR_HEADER_LENGTH: usize = 8; // STORAGE_PROTOCOL_DATA_DESCRIPTOR up to the protocol data
 const PREDICT_FAILURE_LENGTH: usize = 516; // STORAGE_PREDICT_FAILURE: flag + 512 vendor bytes
+
+const FILE_FS_DRIVER_PATH_INFORMATION: i32 = 9; // FS_INFORMATION_CLASS
+const NTFS_DRIVER: &str = r"\FileSystem\Ntfs";
+
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn NtQueryVolumeInformationFile(file: HANDLE, status: *mut [usize; 2], information: *mut DriverPath, length: u32, class: i32) -> i32;
+}
+
+/// FILE_FS_DRIVER_PATH_INFORMATION with room for the name of a driver to ask about.
+#[repr(C)]
+struct DriverPath {
+    in_path: u8,
+    name_bytes: u32,
+    name: [u16; 64],
+}
 
 /// Identity strings and bus type from STORAGE_DEVICE_DESCRIPTOR.
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -102,6 +121,38 @@ pub fn query_volume_guid_path(letter: &str) -> String {
     let mut buffer = [0u16; 64];
     let ok = unsafe { GetVolumeNameForVolumeMountPointW(to_wide(&format!("{letter}\\")).as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
     if ok == 0 { String::new() } else { from_wide_nul(&buffer) }
+}
+
+/// True when a volume says NTFS but another driver runs it, as with the pool of a drive pooling
+/// program or a virtual volume: CHKDSK cannot check it. When Windows does not say, it counts as NTFS.
+pub fn is_foreign_ntfs(letter: &str, file_system: &str) -> bool {
+    file_system.eq_ignore_ascii_case("NTFS") && is_driver_in_path(letter, NTFS_DRIVER) == Some(false)
+}
+
+/// Whether requests to a volume pass through a driver, by its object name.
+fn is_driver_in_path(letter: &str, driver: &str) -> Option<bool> {
+    let root = Handle::new(unsafe {
+        CreateFileW(
+            to_wide(&format!("{letter}\\")).as_ptr(),
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            null_mut(),
+        )
+    });
+    if !root.is_valid() {
+        return None;
+    }
+    let mut query = DriverPath { in_path: 0, name_bytes: 0, name: [0; 64] };
+    for (slot, unit) in query.name.iter_mut().zip(driver.encode_utf16()) {
+        *slot = unit;
+        query.name_bytes += 2;
+    }
+    let mut status = [0usize; 2];
+    let result = unsafe { NtQueryVolumeInformationFile(root.raw(), &mut status, &mut query, size_of::<DriverPath>() as u32, FILE_FS_DRIVER_PATH_INFORMATION) };
+    (result >= 0).then_some(query.in_path != 0)
 }
 
 /// Disk numbers a volume occupies; more than one for spanned or mirrored volumes.
@@ -256,6 +307,18 @@ fn collapse_spaces(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_windows_volume_is_run_by_the_ntfs_driver() {
+        let windows = crate::chkdsk::runner::system_directory();
+        let letter = &windows[..2];
+        assert_eq!(is_driver_in_path(letter, NTFS_DRIVER), Some(true));
+        assert_eq!(is_driver_in_path(letter, r"\FileSystem\Npfs"), Some(false), "the named pipes' driver is loaded but runs no volume");
+        assert_eq!(is_driver_in_path("?:", NTFS_DRIVER), None);
+        assert!(!is_foreign_ntfs(letter, "NTFS"));
+        assert!(!is_foreign_ntfs("?:", "NTFS"), "a failed query counts as ordinary NTFS");
+        assert!(!is_foreign_ntfs(letter, "ReFS"), "only NTFS volumes are asked");
+    }
 
     #[test]
     fn models_compose_like_csharp() {

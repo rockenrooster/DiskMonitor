@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows_sys::Win32::System::SystemInformation::{GetSystemTimePreciseAsFileTime, GetTickCount64};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime, TzSpecificLocalTimeToSystemTime};
 
 pub const TICKS_PER_MS: i64 = 10_000;
@@ -33,6 +33,11 @@ pub fn now() -> UtcTime {
 
 pub fn is_pinned() -> bool {
     PINNED_TICKS.load(Ordering::Relaxed) != 0
+}
+
+/// When Windows last started. `None` while the clock is pinned: renders must not depend on the PC.
+pub fn last_start() -> Option<UtcTime> {
+    (!is_pinned()).then(|| UtcTime::now().add_ticks(-(unsafe { GetTickCount64() } as i64) * TICKS_PER_MS))
 }
 
 /// Pins "now" to a UTC moment; `None` returns to the real clock.

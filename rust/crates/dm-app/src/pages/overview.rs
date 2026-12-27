@@ -157,7 +157,7 @@ impl ViewModel {
                 last_scan = Some(scan);
             }
         }
-        let last_text = last_scan.map(|(volume, record)| strings::check_disk_last_value(volume, record.clean, record.time_utc));
+        let last_text = last_scan.map(|(volume, record)| strings::check_disk_last_value(volume, record.outcome(), record.time_utc));
         let next_text = services.proactive.next_routine_utc().map(strings::check_disk_next_value);
 
         let mut recent = Vec::new();
@@ -230,7 +230,7 @@ fn build_steps(
         if !offered.insert(volume.to_ascii_lowercase()) {
             continue;
         }
-        let older = scan_of(volume).is_none_or(|record| record.time_utc < item.time_utc);
+        let older = scan_of(volume).is_none_or(|record| !record.checked() || record.time_utc < item.time_utc);
         if older && drives.find_volume(Some(volume)).is_some_and(|v| v.supports_chkdsk()) {
             let count = events.iter().filter(|e| e.suggest_scan && e.volume.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(volume))).count() as i64;
             push(&mut steps, Tier::High, count, StepKind::Scan, strings::rec_damage_title(volume), strings::REC_DAMAGE_DETAIL, strings::rec_scan_button(volume), None, Some(volume.to_string()), Some(item.time_utc));
@@ -251,7 +251,7 @@ fn build_steps(
     if !startup_enabled {
         push(&mut steps, Tier::Low, 1, StepKind::TurnOnStartup, strings::REC_STARTUP_TITLE.into(), strings::REC_STARTUP_DETAIL, strings::REC_TURN_ON.into(), None, None, None);
     }
-    let recent_scan = scans.iter().any(|(_, r)| now.seconds_since(r.time_utc) <= 30.0 * 86400.0);
+    let recent_scan = scans.iter().any(|(_, r)| r.checked() && now.seconds_since(r.time_utc) <= 30.0 * 86400.0);
     if !recent_scan && services.settings().routine_scan == "Off" {
         push(&mut steps, Tier::Low, 1, StepKind::CheckDisk, strings::REC_NO_SCAN_TITLE.into(), strings::REC_NO_SCAN_DETAIL, strings::REC_CHECK_DISK.into(), None, None, None);
     }

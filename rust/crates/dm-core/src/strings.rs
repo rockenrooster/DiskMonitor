@@ -2,7 +2,7 @@
 //! (and the plans) wrote them. Strings with values are functions, so plurals and word order live
 //! in one place.
 
-use crate::chkdsk::{ChkdskMode, ScanTrigger};
+use crate::chkdsk::{ChkdskMode, ChkdskOutcome, ScanTrigger};
 use crate::drives::{BusType, HealthStatus, MediaKind};
 use crate::events::{ErrorKind, Tier};
 use crate::format::{self, count, number};
@@ -299,6 +299,8 @@ pub const SCAN_CANCELLED_SUMMARY: &str = "The scan was cancelled.";
 pub const SUMMARY_SCHEDULED: &str = "The volume is in use, so the check is scheduled for the next restart.";
 pub const SUMMARY_SCAN_CLEAN: &str = "No problems found.";
 pub const SUMMARY_SCAN_PROBLEMS: &str = "Problems were found. Review the output, then run a repair.";
+pub const SUMMARY_NO_SNAPSHOT: &str = "CHKDSK could not take the snapshot it works from. Free some space on the volume, then try again.";
+pub const SUMMARY_NOT_CHECKED: &str = "CHKDSK could not check this volume. Its output says why.";
 pub const SUMMARY_REPAIR_CLEAN: &str = "Completed. No errors were found.";
 pub const SUMMARY_REPAIR_FIXED: &str = "Completed. Errors were found and fixed.";
 pub const SUMMARY_REPAIR_CLEANUP_SKIPPED: &str = "Completed, but disk cleanup was skipped.";
@@ -308,6 +310,8 @@ pub const ERROR_HELPER_STOPPED: &str = "The scan helper stopped before CHKDSK fi
 pub const ERROR_HELPER_NO_START: &str = "The scan helper could not start. Administrator rights are required to run CHKDSK.";
 pub const ERROR_HELPER_TIMEOUT: &str = "The scan helper did not respond in time.";
 pub const ERROR_REFS: &str = "ReFS volumes repair themselves online and cannot be checked with CHKDSK.";
+pub const ERROR_FOREIGN_DRIVER: &str =
+    "This volume only looks like NTFS: another driver runs it, as in a drive pool. CHKDSK can check the drives behind it, not the pool.";
 pub const ERROR_SPOT_FIX_NTFS: &str = "Spot fix is only available on NTFS volumes.";
 pub const ERROR_NOT_DRIVE_LETTER: &str = "That is not a drive letter.";
 pub const ERROR_CHKDSK_NO_START: &str = "CHKDSK could not be started.";
@@ -391,6 +395,10 @@ pub const STOP_DIALOG_TEXT: &str = "Nothing on the disk was changed. You can sca
 pub const STOP_DIALOG_CONFIRM: &str = "Stop scan";
 pub const STOP_DIALOG_CANCEL: &str = "Keep scanning";
 pub const PLACEHOLDER_PAGE: &str = "This page is being built.";
+/// Windows shows this while it waits to shut down or restart.
+pub fn shutdown_blocked(volume: &str) -> String {
+    format!("Disk Monitor is repairing {volume}. Stopping now can damage the volume.")
+}
 
 // Results of a CHKDSK run (subplan 07, result info bars). Volumes include the colon, as in "C:".
 pub fn scan_finished_toast(volume: &str) -> String {
@@ -462,8 +470,15 @@ pub fn events_in_days(n: i64, days: i32) -> String {
 }
 pub const CHECK_DISK_LAST: &str = "Last";
 pub const CHECK_DISK_NEXT: &str = "Next";
-pub fn check_disk_last_value(volume: &str, clean: bool, utc: UtcTime) -> String {
-    format!("{volume} {}{SEPARATOR}{}", if clean { "clean" } else { "problems found" }, format::recent_date(utc, false, None))
+pub fn check_disk_last_value(volume: &str, outcome: ChkdskOutcome, utc: UtcTime) -> String {
+    let result = match outcome {
+        ChkdskOutcome::Clean => "clean",
+        ChkdskOutcome::Fixed => "repaired",
+        ChkdskOutcome::Scheduled => "repair scheduled",
+        ChkdskOutcome::Failed => "could not run",
+        _ => "problems found",
+    };
+    format!("{volume} {result}{SEPARATOR}{}", format::recent_date(utc, false, None))
 }
 pub const CHECK_DISK_NEVER_SCANNED: &str = "No volume has been scanned yet";
 pub fn check_disk_next_value(utc: UtcTime) -> String {
@@ -760,8 +775,11 @@ pub fn scanning_percent(percent: Option<i32>) -> String {
 pub const PILL_CLEAN: &str = "Clean";
 pub const PILL_PROBLEMS: &str = "Problems found";
 pub const PILL_COULD_NOT_RUN: &str = "Could not run";
+pub const PILL_SCHEDULED: &str = "Repair scheduled";
+pub const WAS_DUE_AT_RESTART: &str = "Was due at restart";
 pub const NEVER_SCANNED: &str = "Never scanned";
 pub const REFS_REPAIRS_ITSELF: &str = "ReFS repairs itself";
+pub const POOL_OR_VIRTUAL: &str = "Drive pool or virtual volume";
 pub const MENU_SCAN_READ_ONLY: &str = "Scan (read-only)";
 pub const MENU_SPOT_FIX: &str = "Spot fix…";
 pub const MENU_REPAIR: &str = "Repair…";
@@ -778,6 +796,9 @@ pub const NO_VOLUME_SCANNED: &str = "No volume has been scanned yet.";
 pub const WAITING_APPROVAL_HEADING: &str = "Waiting for administrator approval…";
 pub fn run_heading(volume: &str, repair: bool) -> String {
     if repair { format!("Repairing {volume}") } else { format!("Scanning {volume}") }
+}
+pub fn finished_heading(volume: &str, repair: bool) -> String {
+    if repair { format!("Repair of {volume}") } else { format!("Scan of {volume}") }
 }
 pub fn run_subline(mode: ChkdskMode, started: UtcTime, trigger: ScanTrigger) -> String {
     let kind = if mode == ChkdskMode::Scan { "Read-only" } else { mode_name(mode) };
@@ -979,6 +1000,7 @@ pub fn version_line(version: &str) -> String {
 }
 pub const DOWNLOAD_INSTALL: &str = "Download and install";
 pub const INSTALL_APP: &str = "Install Disk Monitor…";
+pub const UPDATE_WAITS_FOR_SCAN: &str = "Available when the running scan has finished";
 pub const RELEASE_NOTES: &str = "Release notes";
 pub const SETTING_AUTO_UPDATE: &str = "Check for updates automatically";
 pub const SETTING_AUTO_UPDATE_HELP: &str = "At start and once a day. Nothing is installed without you.";

@@ -309,9 +309,11 @@ fn scan_volumes() -> Vec<VolumeInfo> {
         } else {
             None
         };
+        let file_system = from_wide_nul(&file_system);
         volumes.push(VolumeInfo {
             label: from_wide_nul(&label),
-            file_system: from_wide_nul(&file_system),
+            foreign_driver: native::is_foreign_ntfs(&letter, &file_system),
+            file_system,
             total_bytes: total as i64,
             free_bytes: free as i64,
             removable: drive_type == DRIVE_REMOVABLE,

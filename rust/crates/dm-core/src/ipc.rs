@@ -12,7 +12,10 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND, ReadFile, WriteFile};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, PIPE_ACCESS_INBOUND, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    WriteFile,
+};
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
@@ -70,9 +73,11 @@ impl Drop for UserSecurity {
     }
 }
 
-/// Opens the client end of `name`, waiting up to `timeout` for a server instance to be free.
+/// Opens the client end of `name`, waiting up to `timeout` for a server instance to be free. Whoever
+/// owns the pipe may learn who connected but cannot act as them: the client can be the elevated helper.
 pub fn connect(name: &str, access: u32, flags: u32, timeout: Duration) -> Option<Handle> {
     let wide = to_wide(name);
+    let flags = flags | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
     let deadline = Instant::now() + timeout;
     loop {
         let handle = unsafe { CreateFileW(wide.as_ptr(), access, 0, null(), OPEN_EXISTING, flags, null_mut()) };
@@ -399,6 +404,32 @@ mod tests {
         assert!(pipe.write("show page Events\n".as_bytes(), 2000));
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), "show page Events");
         stop.set();
+    }
+
+    #[test]
+    fn a_pipe_server_cannot_act_as_its_client() {
+        use windows_sys::Win32::Security::{GetTokenInformation, RevertToSelf, SecurityIdentification, TOKEN_QUERY, TokenImpersonationLevel};
+        use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+        let name = format!(r"\\.\pipe\DiskMonitor.Ipc.level.{}", std::process::id());
+        let server = OverlappedPipe::create_server(&name, UserSecurity::new().as_deref(), None, true, 1).expect("server");
+        let client = OverlappedPipe::open_client(&name, Duration::from_secs(4), None).expect("client");
+        assert!(matches!(server.accept(5000), Wait::Done(_)));
+        assert!(client.write(b"x\n", 2000));
+        let mut byte = [0u8; 2];
+        assert!(matches!(server.read(&mut byte, 2000), Wait::Done(2)));
+        let mut level = -1i32;
+        unsafe {
+            assert_ne!(ImpersonateNamedPipeClient(server.pipe.raw()), 0);
+            let mut token = null_mut();
+            let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) != 0;
+            RevertToSelf();
+            assert!(opened);
+            let token = Handle::new(token);
+            let mut returned = 0u32;
+            assert_ne!(GetTokenInformation(token.raw(), TokenImpersonationLevel, (&mut level as *mut i32).cast(), 4, &mut returned), 0);
+        }
+        assert_eq!(level, SecurityIdentification);
     }
 
     #[test]

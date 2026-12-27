@@ -16,6 +16,7 @@ use dm_core::win::strip_prefix_ignore_case;
 use dm_core::{cli, errlog, ipc, paths, startup, strings, time};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT, VK_TAB};
@@ -172,7 +173,10 @@ pub fn wire(services: &Arc<AppServices>) {
     services.drives.on_updated(|| changed(reason::DRIVES));
     services.monitor.on_status_changed(|| changed(reason::MONITOR));
     services.chkdsk.on_changed(|| changed(reason::CHKDSK));
-    services.chkdsk.on_completed(|_| changed(reason::CHKDSK));
+    services.chkdsk.on_completed(|_| {
+        changed(reason::CHKDSK);
+        win::post(|| with_app(|app| app.release_shutdown()));
+    });
     services.updates.set_status_callback(|| changed(reason::UPDATES));
     services.notifier.on_snooze_changed(|| changed(reason::SNOOZE));
     services.on_settings_changed(|| changed(reason::SETTINGS));
@@ -225,6 +229,8 @@ pub struct TrayApp {
     last_page: RefCell<String>,
     window_active: Arc<AtomicBool>,
     exiting: Cell<bool>,
+    /// Windows was given a reason not to shut down (a repair at work).
+    holds_shutdown: Cell<bool>,
     tray_icon: Cell<HICON>,
     shown_badge: Cell<Option<TrayBadge>>,
     tray_text: RefCell<String>,
@@ -250,6 +256,7 @@ impl TrayApp {
             last_page: RefCell::new(services.settings().last_page.clone()),
             window_active: Arc::new(AtomicBool::new(false)),
             exiting: Cell::new(false),
+            holds_shutdown: Cell::new(false),
             tray_icon: Cell::new(std::ptr::null_mut()),
             shown_badge: Cell::new(None),
             tray_text: RefCell::new(String::new()),
@@ -323,6 +330,23 @@ impl TrayApp {
         self.services.shutdown();
         win::destroy(self.sink.get());
         unsafe { PostQuitMessage(0) };
+    }
+
+    /// While a repair changes a volume, asks Windows to wait and tells the user why. True when it must.
+    fn hold_shutdown(&self) -> bool {
+        let Some(volume) = self.services.chkdsk.repairing_volume() else {
+            return false;
+        };
+        unsafe { ShutdownBlockReasonCreate(self.sink.get(), wide(&strings::shutdown_blocked(&volume)).as_ptr()) };
+        self.holds_shutdown.set(true);
+        true
+    }
+
+    /// A run ended: nothing stands in the way of a shutdown any more.
+    fn release_shutdown(&self) {
+        if self.holds_shutdown.replace(false) {
+            unsafe { ShutdownBlockReasonDestroy(self.sink.get()) };
+        }
     }
 
     /// Handles a command from the first launch, a second launch or a toast. Never panics outward.
@@ -610,7 +634,11 @@ impl win::Wnd for SinkHandler {
                 with_app(|app| app.on_tray_message(win::loword(lparam as usize) as u32));
                 Some(0)
             }
-            WM_QUERYENDSESSION => Some(1),
+            WM_QUERYENDSESSION => {
+                let mut holds = false;
+                with_app(|app| holds = app.hold_shutdown());
+                Some(if holds { 0 } else { 1 })
+            }
             WM_ENDSESSION => {
                 if wparam != 0 {
                     exit_application();

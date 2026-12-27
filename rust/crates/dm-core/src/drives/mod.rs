@@ -89,6 +89,8 @@ pub struct VolumeInfo {
     /// Volume GUID path, for example \\?\Volume{...}\.
     pub guid_path: String,
     pub disk_numbers: Vec<i32>,
+    /// Says NTFS, but another driver runs it: a drive pool or a virtual volume.
+    pub foreign_driver: bool,
 }
 
 impl VolumeInfo {
@@ -102,12 +104,12 @@ impl VolumeInfo {
 
     /// Only NTFS supports the online, read-only scan (chkdsk /scan).
     pub fn supports_online_scan(&self) -> bool {
-        self.file_system.eq_ignore_ascii_case("NTFS")
+        self.file_system.eq_ignore_ascii_case("NTFS") && !self.foreign_driver
     }
 
-    /// ReFS repairs itself online and rejects CHKDSK.
+    /// ReFS repairs itself online and rejects CHKDSK, and a drive pool only looks like NTFS.
     pub fn supports_chkdsk(&self) -> bool {
-        !self.file_system.eq_ignore_ascii_case("ReFS") && !self.file_system.is_empty()
+        !self.file_system.eq_ignore_ascii_case("ReFS") && !self.file_system.is_empty() && !self.foreign_driver
     }
 
     pub fn display_name(&self) -> String {
@@ -204,5 +206,20 @@ impl DriveSnapshot {
 
     pub fn worst_health(&self) -> HealthStatus {
         self.disks.iter().map(|d| d.health).max().unwrap_or(HealthStatus::Unknown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_volumes_chkdsk_can_check_are_offered() {
+        let volume = |file_system: &str, foreign_driver: bool| VolumeInfo { file_system: file_system.into(), foreign_driver, ..Default::default() };
+        let supports = |v: VolumeInfo| (v.supports_chkdsk(), v.supports_online_scan());
+        assert_eq!(supports(volume("NTFS", false)), (true, true));
+        assert_eq!(supports(volume("exFAT", false)), (true, false));
+        assert_eq!(supports(volume("ReFS", false)), (false, false));
+        assert_eq!(supports(volume("NTFS", true)), (false, false), "a drive pool");
     }
 }

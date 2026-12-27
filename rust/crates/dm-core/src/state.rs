@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::chkdsk::ChkdskOutcome;
 use crate::events::DiskEvent;
 use crate::json::{self, CiMap, null_default};
 use crate::time::UtcTime;
@@ -49,6 +50,18 @@ pub struct ScanRecord {
     /// A `ChkdskOutcome` name; empty in records written before it existed.
     #[serde(deserialize_with = "null_default")]
     pub outcome: String,
+}
+
+impl ScanRecord {
+    /// How the run ended. A record from before outcomes existed only says whether it was clean.
+    pub fn outcome(&self) -> ChkdskOutcome {
+        ChkdskOutcome::from_name(&self.outcome).unwrap_or(if self.clean { ChkdskOutcome::Clean } else { ChkdskOutcome::Problems })
+    }
+
+    /// True when CHKDSK looked at the file system; it did not when it could not run, or waits for a restart.
+    pub fn checked(&self) -> bool {
+        !matches!(self.outcome(), ChkdskOutcome::Failed | ChkdskOutcome::Scheduled)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
@@ -206,6 +219,16 @@ mod tests {
             }
         }
         assert_eq!(original, again, "every field keeps its C# name and value");
+    }
+
+    #[test]
+    fn records_know_their_outcome() {
+        let record = |clean: bool, outcome: &str| ScanRecord { clean, outcome: outcome.into(), ..Default::default() };
+        // Written before outcomes were recorded.
+        assert_eq!((record(true, "").outcome(), record(false, "").outcome()), (ChkdskOutcome::Clean, ChkdskOutcome::Problems));
+        assert_eq!(record(true, "Fixed").outcome(), ChkdskOutcome::Fixed);
+        assert!(record(true, "").checked() && record(false, "").checked() && record(false, "Problems").checked() && record(true, "Fixed").checked());
+        assert!(!record(false, "Failed").checked() && !record(false, "Scheduled").checked());
     }
 
     #[test]

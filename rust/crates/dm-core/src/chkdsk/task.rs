@@ -6,6 +6,7 @@
 use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -144,17 +145,26 @@ fn register(sid: &str) -> i32 {
         command = escape(&paths::exe_path_text()),
         switch = helper::HELPER_SWITCH,
     );
-    let path = std::env::temp_dir().join(format!("diskmonitor-task-{:x}{:x}.xml", std::process::id(), crate::time::UtcTime::now().ticks()));
+    let path = task_file();
     // UTF-16 with a byte order mark, as .NET's Encoding.Unicode wrote it.
     let mut bytes = vec![0xFF, 0xFE];
     bytes.extend(xml.encode_utf16().flat_map(|unit| unit.to_le_bytes()));
-    if let Err(error) = std::fs::write(&path, bytes) {
-        errlog::write("Register scan task", &error.to_string());
-        return 1;
-    }
-    let exit_code = run_schtasks(&format!("/Create /TN \"{}\" /XML \"{}\" /F", task_name(sid), path.display())).0;
+    let exit_code = match std::fs::write(&path, bytes) {
+        Ok(()) => run_schtasks(&format!("/Create /TN \"{}\" /XML \"{}\" /F", task_name(sid), path.display())).0,
+        Err(error) => {
+            errlog::write("Register scan task", &error.to_string());
+            1
+        }
+    };
     let _ = std::fs::remove_file(&path);
     exit_code
+}
+
+/// Where the task's description waits for schtasks to read it: beside the executable, in a folder only
+/// administrators can write to (`register` runs in an installed build only). In the user's temporary
+/// folder any of their programs could swap it for another task before the elevated schtasks reads it.
+fn task_file() -> PathBuf {
+    paths::exe_path().with_file_name(format!("scan-task-{:x}-{:x}.xml", std::process::id(), crate::time::UtcTime::now().ticks()))
 }
 
 /// Used by the uninstaller: removes the task of every user who enabled it.
@@ -219,6 +229,13 @@ mod tests {
     fn escapes_like_security_element() {
         assert_eq!(escape(r#"C:\A&B <x> "q" 'a'"#), r#"C:\A&amp;B &lt;x&gt; &quot;q&quot; &apos;a&apos;"#);
         assert_eq!(task_name("S-1-5-21-1"), r"\DiskMonitor\ScanHelper-S-1-5-21-1");
+    }
+
+    #[test]
+    fn the_task_file_waits_beside_the_executable() {
+        let file = task_file();
+        assert_eq!(file.parent(), paths::exe_path().parent());
+        assert_ne!(file.parent(), Some(std::env::temp_dir().as_path()));
     }
 
     #[test]

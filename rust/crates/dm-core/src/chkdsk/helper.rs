@@ -48,11 +48,14 @@ pub fn run(args: &[String]) -> i32 {
         return 1;
     };
     let pipe = Arc::new(pipe);
-    let write_gate = Mutex::new(());
+    // False once a message could not be delivered: the app is gone, or it hangs. A repair goes on
+    // without it and must not wait half a minute with every further line.
+    let listening = Mutex::new(true);
     let send = |line: &str| -> bool {
-        let _gate = write_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let mut listening = listening.lock().unwrap_or_else(|e| e.into_inner());
         let text = format!("{}\r\n", line.replace("\r\n", " ").replace(['\r', '\n'], " "));
-        pipe.write(text.as_bytes(), 30_000)
+        *listening = *listening && pipe.write(text.as_bytes(), 30_000);
+        *listening
     };
 
     let (volume, mode, more_resources, reader) = if from_task {
@@ -80,7 +83,8 @@ pub fn run(args: &[String]) -> i32 {
     };
     drop(reader);
 
-    // The app asks to stop by sending CANCEL, or by going away (end of stream).
+    // The app asks to stop by sending CANCEL, or by going away (end of stream). Only a read-only scan
+    // stops then (runner::run_child).
     let cancel = Cancel::new();
     {
         let pipe = pipe.clone();
@@ -120,9 +124,10 @@ pub fn run(args: &[String]) -> i32 {
             send(&format!("E|{}", strings::ERROR_CANCELLED));
             1
         }
-        Err(RunError::Failed { message, .. }) => {
+        Err(RunError::Failed(message) | RunError::NoHelper(message)) => {
             send(&format!("E|{message}"));
             1
         }
+        Err(RunError::Declined) => 1, // the prompt is the app's side of the run
     }
 }

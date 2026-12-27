@@ -34,10 +34,24 @@ pub struct ChkdskResult {
     pub outcome: ChkdskOutcome,
     pub trigger: ScanTrigger,
     pub started_utc: UtcTime,
+    /// The elevated helper did not start or answer, so another volume would go the same way.
+    pub no_helper: bool,
+}
+
+/// How far a reader has got with the output of a run ([`ChkdskService::output_after`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct OutputMark {
+    run: u64,
+    /// Lines dropped from the start of the run's output when the reader last looked.
+    trimmed: usize,
+    /// Lines the reader has, the dropped ones included.
+    read: usize,
 }
 
 #[derive(Default)]
 struct RunState {
+    /// Counts the runs, so a reader of the output notices a new one.
+    id: u64,
     cancel: Option<Cancel>,
     running_volume: Option<String>,
     running_mode: ChkdskMode,
@@ -51,6 +65,17 @@ struct RunState {
     preview_time_left: Option<f64>,
     last_result: Option<ChkdskResult>,
     output: Vec<String>,
+    /// Lines of this run dropped from the start of `output`.
+    trimmed: usize,
+}
+
+impl RunState {
+    /// Starts the output of another run.
+    fn new_output(&mut self, lines: Vec<String>) {
+        self.id += 1;
+        self.output = lines;
+        self.trimmed = 0;
+    }
 }
 
 type Callback = Box<dyn Fn() + Send + Sync>;
@@ -110,6 +135,12 @@ impl ChkdskService {
         self.lock().running_mode
     }
 
+    /// The volume a repair is changing right now: neither it nor the PC should be stopped.
+    pub fn repairing_volume(&self) -> Option<String> {
+        let run = self.lock();
+        run.running_volume.clone().filter(|_| !run.running_mode.is_read_only() && !run.waiting_for_approval)
+    }
+
     pub fn running_trigger(&self) -> ScanTrigger {
         self.lock().running_trigger
     }
@@ -150,8 +181,14 @@ impl ChkdskService {
         self.lock().output.clone()
     }
 
-    pub fn output_len(&self) -> usize {
-        self.lock().output.len()
+    /// The lines added since `mark`, and the mark for the next call. `true` means they replace what
+    /// the reader has: another run started, or the oldest lines were dropped.
+    pub fn output_after(&self, mark: OutputMark) -> (OutputMark, bool, Vec<String>) {
+        let run = self.lock();
+        let next = OutputMark { run: run.id, trimmed: run.trimmed, read: run.trimmed + run.output.len() };
+        let replace = (mark.run, mark.trimmed) != (run.id, run.trimmed);
+        let known = if replace { 0 } else { mark.read - run.trimmed };
+        (next, replace, run.output[known..].to_vec())
     }
 
     /// True if this request can start without a UAC prompt. Can block: never call from paint or layout.
@@ -190,7 +227,7 @@ impl ChkdskService {
         {
             let mut run = self.lock();
             run.command_line = command_line.to_string();
-            run.output = output.iter().map(|s| s.to_string()).collect();
+            run.new_output(output.iter().map(|s| s.to_string()).collect());
             run.progress_percent = percent;
             run.tracker = None;
             run.preview_time_left = time_left;
@@ -234,52 +271,40 @@ impl ChkdskService {
             run.progress_percent = None;
             run.tracker = Some(ChkdskProgress::new(mode));
             run.preview_time_left = None;
-            run.output.clear();
+            run.new_output(Vec::new());
         }
         self.changed();
 
         let more_resources = self.settings.read().is_ok_and(|s| s.scan_with_more_resources);
-        let outcome = if elevation::is_elevated() {
+        let ran = if elevation::is_elevated() {
             runner::run(&letter, mode, more_resources, &|c| self.on_started(c), &|l| self.add_line(l), &|p| self.on_progress(p), &cancel)
         } else {
             self.run_through_helper(&letter, mode, more_resources, &cancel)
         };
-        let (exit_code, error, cancelled, declined) = match outcome {
-            Ok(code) => (code, None, false, false),
-            Err(RunError::Cancelled) => (-1, None, true, false),
-            Err(RunError::Failed { message, declined }) => (-1, Some(message), false, declined),
-        };
-
-        let scheduled = was_scheduled(&self.output());
-        let outcome = if error.is_some() {
-            if declined { ChkdskOutcome::Declined } else { ChkdskOutcome::Failed }
-        } else if cancelled {
-            ChkdskOutcome::Cancelled
-        } else if scheduled {
-            ChkdskOutcome::Scheduled
-        } else if mode.is_read_only() {
-            if exit_code == 0 { ChkdskOutcome::Clean } else { ChkdskOutcome::Problems }
-        } else {
-            match exit_code {
-                0 | 2 => ChkdskOutcome::Clean,
-                1 => ChkdskOutcome::Fixed,
-                _ => ChkdskOutcome::Failed,
+        let no_helper = matches!(ran, Err(RunError::NoHelper(_)));
+        let (exit_code, outcome, summary, error) = match ran {
+            Ok(code) => {
+                let (outcome, summary) = conclude(mode, code, &self.output());
+                (code, outcome, summary.to_string(), None)
             }
+            Err(RunError::Cancelled) => (-1, ChkdskOutcome::Cancelled, strings::SCAN_CANCELLED_SUMMARY.to_string(), None),
+            Err(RunError::Declined) => (-1, ChkdskOutcome::Declined, strings::ERROR_DECLINED.to_string(), Some(strings::ERROR_DECLINED.to_string())),
+            Err(RunError::NoHelper(message) | RunError::Failed(message)) => (-1, ChkdskOutcome::Failed, message.clone(), Some(message)),
         };
         let clean = outcome == ChkdskOutcome::Clean;
-        let summary = error.clone().unwrap_or_else(|| if cancelled { strings::SCAN_CANCELLED_SUMMARY.into() } else { summarize(mode, exit_code, scheduled).into() });
         let result = ChkdskResult {
             volume: letter.clone(),
             mode,
             exit_code,
             clean,
-            cancelled,
+            cancelled: outcome == ChkdskOutcome::Cancelled,
             automatic,
             summary: summary.clone(),
             error,
             outcome,
             trigger,
             started_utc: started,
+            no_helper,
         };
         // A declined prompt or a cancelled scan changed nothing, so the last real result stays.
         if !matches!(outcome, ChkdskOutcome::Cancelled | ChkdskOutcome::Declined) {
@@ -317,7 +342,7 @@ impl ChkdskService {
         let sid = elevation::current_user_sid();
         let security = UserSecurity::new();
         let server = OverlappedPipe::create_server(&helper::pipe_name(sid, paths::dev_instance()), security.as_deref(), None, true, 1)
-            .ok_or_else(|| RunError::failed(strings::ERROR_HELPER_NO_START))?;
+            .ok_or_else(|| RunError::NoHelper(strings::ERROR_HELPER_NO_START.into()))?;
         let server = Arc::new(server);
 
         // Prefer the registered task (no prompt). It only carries read-only scans.
@@ -337,7 +362,7 @@ impl ChkdskService {
             if let Some(name) = paths::dev_instance() {
                 arguments.push_str(&format!(" {INSTANCE_SWITCH} {name}"));
             }
-            launcher = Some(elevation::start_self_elevated(&arguments).ok_or(RunError::Failed { message: strings::ERROR_DECLINED.into(), declined: true })?);
+            launcher = Some(elevation::start_self_elevated(&arguments).ok_or(RunError::Declined)?);
         }
 
         let connected = wait_for_helper(&server, launcher.as_ref(), cancel);
@@ -410,6 +435,7 @@ impl ChkdskService {
             }
             if run.output.len() >= MAX_OUTPUT_LINES {
                 run.output.drain(..MAX_OUTPUT_LINES / 4);
+                run.trimmed += MAX_OUTPUT_LINES / 4;
             }
             run.output.push(line.to_string());
             let now = time::now();
@@ -454,20 +480,20 @@ fn wait_for_helper(server: &OverlappedPipe, launcher: Option<&elevation::Child>,
             Wait::TimedOut => {}
             Wait::Failed(code) => {
                 errlog::write("Scan helper", &crate::win::error_message(code));
-                return Err(RunError::failed(strings::ERROR_HELPER_NO_START));
+                return Err(RunError::NoHelper(strings::ERROR_HELPER_NO_START.into()));
             }
             Wait::Stopped => return Err(RunError::Cancelled),
         }
         let now = Instant::now();
         if now >= deadline {
-            return Err(RunError::failed(strings::ERROR_HELPER_TIMEOUT));
+            return Err(RunError::NoHelper(strings::ERROR_HELPER_TIMEOUT.into()));
         }
         // Give a helper that connected in its last moments the benefit of the doubt.
         let exited = launcher.is_some_and(|child| unsafe { WaitForSingleObject(child.raw(), 0) == WAIT_OBJECT_0 });
         if exited {
             let until = *grace.get_or_insert(now + Duration::from_millis(1500));
             if now >= until {
-                return Err(RunError::failed(strings::ERROR_HELPER_NO_START));
+                return Err(RunError::NoHelper(strings::ERROR_HELPER_NO_START.into()));
             }
         }
     }
@@ -493,18 +519,53 @@ fn was_scheduled(output: &[String]) -> bool {
     })
 }
 
-fn summarize(mode: ChkdskMode, exit_code: i32, scheduled: bool) -> &'static str {
-    if scheduled {
-        return strings::SUMMARY_SCHEDULED;
+/// What a run that ended by itself says about the volume, and the sentence that explains it.
+fn conclude(mode: ChkdskMode, exit_code: i32, output: &[String]) -> (ChkdskOutcome, &'static str) {
+    if was_scheduled(output) {
+        return (ChkdskOutcome::Scheduled, strings::SUMMARY_SCHEDULED);
     }
     if mode.is_read_only() {
-        return if exit_code == 0 { strings::SUMMARY_SCAN_CLEAN } else { strings::SUMMARY_SCAN_PROBLEMS };
+        return match exit_code {
+            0 => (ChkdskOutcome::Clean, strings::SUMMARY_SCAN_CLEAN),
+            _ => match why_not_checked(output) {
+                Some(reason) => (ChkdskOutcome::Failed, reason),
+                None => (ChkdskOutcome::Problems, strings::SUMMARY_SCAN_PROBLEMS),
+            },
+        };
     }
     match exit_code {
-        0 => strings::SUMMARY_REPAIR_CLEAN,
-        1 => strings::SUMMARY_REPAIR_FIXED,
-        2 => strings::SUMMARY_REPAIR_CLEANUP_SKIPPED,
-        _ => strings::SUMMARY_REPAIR_FAILED,
+        0 => (ChkdskOutcome::Clean, strings::SUMMARY_REPAIR_CLEAN),
+        1 => (ChkdskOutcome::Fixed, strings::SUMMARY_REPAIR_FIXED),
+        2 => (ChkdskOutcome::Clean, strings::SUMMARY_REPAIR_CLEANUP_SKIPPED),
+        _ => (ChkdskOutcome::Failed, strings::SUMMARY_REPAIR_FAILED),
+    }
+}
+
+/// CHKDSK's exit code is the same when it found problems and when it could not look for any; only its
+/// text tells them apart. The reason a read-only run did not check the volume, or `None` when it
+/// reports problems, or says nothing known (then the exit code counts, as it does on a Windows in
+/// another language).
+fn why_not_checked(output: &[String]) -> Option<&'static str> {
+    const FOUND: [&str; 4] = ["found problems", "found errors", "errors found", "with the /f"];
+    const NOT_CHECKED: [&str; 8] = [
+        "cannot open volume for direct access",
+        "cannot run disk checking on this volume",
+        "disk checking is not available",
+        "cannot be checked with this version",
+        "unable to obtain a handle",
+        "an unspecified error occurred",
+        "insufficient memory",
+        "cannot lock",
+    ];
+    // Joined with spaces: CHKDSK breaks long sentences across lines.
+    let text = output.join(" ").to_lowercase();
+    let says = |parts: &[&str]| parts.iter().any(|part| text.contains(part));
+    if says(&FOUND) {
+        None
+    } else if says(&["snapshot error"]) {
+        Some(strings::SUMMARY_NO_SNAPSHOT)
+    } else {
+        says(&NOT_CHECKED).then_some(strings::SUMMARY_NOT_CHECKED)
     }
 }
 
@@ -518,7 +579,87 @@ mod tests {
         assert_eq!(mode_from_arguments("chkdsk C: /spotfix"), ChkdskMode::SpotFix);
         assert_eq!(mode_from_arguments("chkdsk D: /f"), ChkdskMode::Fix);
         assert_eq!(mode_from_arguments("chkdsk D: /r"), ChkdskMode::FixAndRecover);
-        assert!(was_scheduled(&["This volume will be checked the next time the system restarts.".into()]));
-        assert_eq!(summarize(ChkdskMode::Fix, 2, false), strings::SUMMARY_REPAIR_CLEANUP_SKIPPED);
+        let scheduled = lines("This volume will be checked the next time the system restarts.");
+        assert_eq!(conclude(ChkdskMode::Fix, 3, &scheduled), (ChkdskOutcome::Scheduled, strings::SUMMARY_SCHEDULED));
+        assert_eq!(conclude(ChkdskMode::Fix, 2, &[]), (ChkdskOutcome::Clean, strings::SUMMARY_REPAIR_CLEANUP_SKIPPED));
+        assert_eq!(conclude(ChkdskMode::Fix, 1, &[]), (ChkdskOutcome::Fixed, strings::SUMMARY_REPAIR_FIXED));
+        assert_eq!(conclude(ChkdskMode::Scan, 0, &[]), (ChkdskOutcome::Clean, strings::SUMMARY_SCAN_CLEAN));
+    }
+
+    fn lines(text: &str) -> Vec<String> {
+        text.lines().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_scan_that_could_not_run_is_no_finding() {
+        let conclude = |text: &str| conclude(ChkdskMode::Scan, 3, &lines(text));
+        let no_snapshot = "The type of the file system is NTFS.\nInsufficient storage available to create either the shadow copy storage file or other\nshadow copy data.\n\n\
+            A snapshot error occured while scanning this drive. Run an offline scan and fix.";
+        assert_eq!(conclude(no_snapshot), (ChkdskOutcome::Failed, strings::SUMMARY_NO_SNAPSHOT));
+        for text in [
+            "Cannot open volume for direct access.",
+            "Windows cannot run disk checking on this\nvolume because it is write protected.",
+            "Disk checking is not available on RAW drives.",
+            "The volume is in use by another process. Chkdsk CANNOT LOCK the current drive.",
+            "Insufficient memory.",
+            "An unspecified error occurred (766f6c756d652e63 47e).",
+        ] {
+            assert_eq!(conclude(text), (ChkdskOutcome::Failed, strings::SUMMARY_NOT_CHECKED), "{text}");
+        }
+        // Problems stay problems, whatever else the output mentions.
+        let problems = (ChkdskOutcome::Problems, strings::SUMMARY_SCAN_PROBLEMS);
+        assert_eq!(conclude("Windows has scanned the file system and found problems.\nRun CHKDSK with the /spotfix option to fix them."), problems);
+        assert_eq!(conclude("Insufficient memory to continue.\nErrors found.  CHKDSK cannot continue in read-only mode."), problems);
+        assert_eq!(conclude("A snapshot error occured.\nRun CHKDSK with the /F (fix) option to correct these."), problems);
+        assert_eq!(conclude("Des problèmes ont été trouvés."), problems, "another language: the exit code counts");
+    }
+
+    fn service() -> Arc<ChkdskService> {
+        let settings = SharedSettings::default();
+        let state = Arc::new(StateStore::with_state(Default::default(), false));
+        let notifier = Arc::new(NotificationService::new(settings.clone(), state.clone(), Arc::new(|_| {})));
+        ChkdskService::new(settings, state, notifier)
+    }
+
+    #[test]
+    fn a_reader_of_the_output_gets_only_what_is_new() {
+        let service = service();
+        assert_eq!(service.output_after(OutputMark::default()), (OutputMark::default(), false, Vec::new()), "nothing ran yet");
+        service.load_preview("C: /scan", &["one", "two"], None, None, "", None, None);
+        let (mark, replace, new) = service.output_after(OutputMark::default());
+        assert_eq!((replace, new), (true, vec!["one".to_string(), "two".to_string()]));
+        assert_eq!(service.output_after(mark), (mark, false, Vec::new()));
+        service.add_line("three");
+        let (mark, replace, new) = service.output_after(mark);
+        assert_eq!((replace, new), (false, vec!["three".to_string()]));
+
+        // The oldest lines are dropped at the limit: the reader starts over with what is left.
+        for i in 3..MAX_OUTPUT_LINES {
+            service.add_line(&format!("line {i}"));
+        }
+        let (mark, replace, new) = service.output_after(mark);
+        assert_eq!((replace, new.len()), (false, MAX_OUTPUT_LINES - 3));
+        service.add_line("one more");
+        let (mark, replace, new) = service.output_after(mark);
+        assert_eq!((replace, new.len(), new.last().map(String::as_str)), (true, MAX_OUTPUT_LINES * 3 / 4 + 1, Some("one more")));
+        service.add_line("and another");
+        let (mark, replace, new) = service.output_after(mark);
+        assert_eq!((replace, new), (false, vec!["and another".to_string()]));
+
+        // Another run, even one with as many lines, replaces everything.
+        service.load_preview("D: /scan", &["other"], None, None, "", None, None);
+        assert_eq!(service.output_after(mark).1, true);
+    }
+
+    #[test]
+    fn only_a_repair_at_work_keeps_the_pc_on() {
+        let service = service();
+        assert_eq!(service.repairing_volume(), None);
+        service.load_preview("C: /scan", &[], None, None, "", None, None);
+        assert_eq!(service.repairing_volume(), None);
+        service.load_preview("D: /f", &[], None, None, "", None, None);
+        assert_eq!(service.repairing_volume().as_deref(), Some("D:"));
+        service.lock().waiting_for_approval = true;
+        assert_eq!(service.repairing_volume(), None, "nothing runs before the prompt is answered");
     }
 }

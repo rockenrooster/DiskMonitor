@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 
-use super::service::ChkdskService;
-use super::{ChkdskMode, ScanTrigger};
+use super::service::{ChkdskResult, ChkdskService};
+use super::{ChkdskMode, ChkdskOutcome, ScanTrigger};
 use crate::drives::DriveSnapshot;
 use crate::events::DiskEvent;
 use crate::notify::NotificationService;
@@ -129,14 +129,21 @@ impl ProactiveService {
         if self.routine_running.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.state.update(|s| s.last_routine_scan_utc = UtcTime::now());
+        let started = UtcTime::now();
+        let previous = self.state.update(|s| std::mem::replace(&mut s.last_routine_scan_utc, started));
         let drives = (self.drives)();
+        let mut checked = false;
         for volume in drives.volumes.iter().filter(|v| v.supports_online_scan() && !v.removable) {
             let trigger = if automatic { ScanTrigger::Routine } else { ScanTrigger::User };
             let result = self.chkdsk.run(&volume.letter, ChkdskMode::Scan, automatic, trigger);
-            if result.cancelled || result.error.is_some() {
-                break; // the user stopped it or declined approval: do not prompt once per volume
+            checked |= matches!(result.outcome, ChkdskOutcome::Clean | ChkdskOutcome::Problems);
+            if ends_the_round(&result) {
+                break;
             }
+        }
+        if !checked {
+            let interval = self.routine_interval().filter(|_| automatic);
+            self.state.update(|s| s.last_routine_scan_utc = after_checking_nothing(interval, previous, started));
         }
         self.routine_running.store(false, Ordering::Release);
     }
@@ -164,5 +171,60 @@ impl ProactiveService {
             self.state.update(|s| s.last_routine_prompt_utc = now);
             self.notifier.notify_routine_scan_due();
         }
+    }
+}
+
+/// True when the other volumes of a run over all of them would go the same way: the user stopped it or
+/// declined the prompt (which must not come back once per volume), or no helper can scan at all. A
+/// volume that fails by itself says nothing about the next one.
+fn ends_the_round(result: &ChkdskResult) -> bool {
+    result.no_helper || matches!(result.outcome, ChkdskOutcome::Cancelled | ChkdskOutcome::Declined)
+}
+
+/// The time to record as the last routine scan after a run that checked nothing. An automatic one
+/// (`interval` between its runs) is due again in a day; one the user started changes no schedule.
+fn after_checking_nothing(interval: Option<i64>, previous: UtcTime, started: UtcTime) -> UtcTime {
+    interval.map_or(previous, |interval| started.add_ticks(TICKS_PER_DAY - interval))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(outcome: ChkdskOutcome, no_helper: bool) -> ChkdskResult {
+        ChkdskResult {
+            volume: "D:".into(),
+            mode: ChkdskMode::Scan,
+            exit_code: 3,
+            clean: outcome == ChkdskOutcome::Clean,
+            cancelled: outcome == ChkdskOutcome::Cancelled,
+            automatic: true,
+            summary: String::new(),
+            error: (outcome == ChkdskOutcome::Failed).then(|| "failed".into()),
+            outcome,
+            trigger: ScanTrigger::Routine,
+            started_utc: UtcTime::MIN,
+            no_helper,
+        }
+    }
+
+    #[test]
+    fn one_volume_that_fails_does_not_end_the_round() {
+        for outcome in [ChkdskOutcome::Clean, ChkdskOutcome::Problems, ChkdskOutcome::Failed] {
+            assert!(!ends_the_round(&result(outcome, false)), "{outcome:?}");
+        }
+        for outcome in [ChkdskOutcome::Cancelled, ChkdskOutcome::Declined] {
+            assert!(ends_the_round(&result(outcome, false)), "{outcome:?}");
+        }
+        assert!(ends_the_round(&result(ChkdskOutcome::Failed, true)), "no helper to scan with");
+    }
+
+    #[test]
+    fn a_routine_that_checked_nothing_is_due_again_in_a_day() {
+        let (previous, started) = (UtcTime::from_parts(2026, 11, 1, 3, 0, 0), UtcTime::from_parts(2026, 12, 26, 12, 0, 0));
+        let month = 30 * TICKS_PER_DAY;
+        let next = after_checking_nothing(Some(month), previous, started).add_ticks(month);
+        assert_eq!(next, UtcTime::from_parts(2026, 12, 27, 12, 0, 0));
+        assert_eq!(after_checking_nothing(None, previous, started), previous);
     }
 }
