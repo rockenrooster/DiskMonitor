@@ -6,7 +6,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 
-use super::gdip::{Color, Graphics};
+use super::gdip::{Canvas, Color, Graphics, RectF};
 use dm_core::win::to_wide;
 
 const FLAGS: u32 = DT_NOPREFIX | DT_SINGLELINE | DT_END_ELLIPSIS;
@@ -79,7 +79,8 @@ impl Font {
 fn measure_baseline(font: &Font) -> i32 {
     let width = (font.height * 2).max(16);
     let height = font.height * 2 + 8;
-    let found = with_dib(width, height, |dc, pixels| unsafe {
+    let found = with_dib(width, height, |canvas| unsafe {
+        let dc = canvas.dc;
         let old = SelectObject(dc, font.hfont);
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, 0x00FF_FFFF);
@@ -88,7 +89,7 @@ fn measure_baseline(font: &Font) -> i32 {
         let mut params = DRAWTEXTPARAMS { cbSize: size_of::<DRAWTEXTPARAMS>() as u32, iTabLength: 0, iLeftMargin: 0, iRightMargin: 0, uiLengthDrawn: 0 };
         DrawTextExW(dc, text.as_ptr() as *mut u16, 1, &mut rect, DT_NOPREFIX | DT_SINGLELINE, &mut params);
         SelectObject(dc, old);
-        GdiFlush();
+        let pixels = canvas.pixels();
         for y in (0..height).rev() {
             for x in 0..width {
                 let red = pixels[(y * width + x) as usize * 4 + 2];
@@ -103,7 +104,7 @@ fn measure_baseline(font: &Font) -> i32 {
 }
 
 /// A top-down 32-bit DIB on a memory DC, cleared to black, for measuring.
-pub fn with_dib<T>(width: i32, height: i32, action: impl FnOnce(HDC, &[u8]) -> T) -> T {
+pub fn with_dib<T>(width: i32, height: i32, action: impl FnOnce(Canvas) -> T) -> T {
     unsafe {
         let screen = GetDC(null_mut());
         let dc = CreateCompatibleDC(screen);
@@ -118,8 +119,7 @@ pub fn with_dib<T>(width: i32, height: i32, action: impl FnOnce(HDC, &[u8]) -> T
         let mut bits = null_mut();
         let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         let old = SelectObject(dc, bitmap);
-        let pixels = std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize);
-        let result = action(dc, pixels);
+        let result = action(Canvas { dc, bits: bits.cast(), width, height });
         SelectObject(dc, old);
         DeleteObject(bitmap);
         DeleteDC(dc);
@@ -161,8 +161,12 @@ pub fn draw_in(g: &Graphics, text: &str, font: &Font, bounds: RECT, color: Color
     if text.is_empty() {
         return;
     }
-    let (dx, dy) = (g.offset.0.round_ties_even() as i32, g.offset.1.round_ties_even() as i32);
+    // DrawText keeps the text inside these bounds.
+    if !g.shows(RectF::new(bounds.left as f32, bounds.top as f32, (bounds.right - bounds.left) as f32, (bounds.bottom - bounds.top) as f32)) {
+        return;
+    }
     let clip = g.clip();
+    let (dx, dy) = (g.offset.0.round_ties_even() as i32, g.offset.1.round_ties_even() as i32);
     let dc = g.hdc();
     unsafe {
         let saved = SaveDC(dc);

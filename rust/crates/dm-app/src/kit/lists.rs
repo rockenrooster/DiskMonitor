@@ -2,8 +2,10 @@
 //! Coordinates are device pixels.
 
 use std::any::Any;
+use std::borrow::Borrow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::RECT;
@@ -140,7 +142,7 @@ pub fn scroll_thumb(track: RectF, viewport: f32, content: f32, offset: f32, hove
 /// A row of a virtual list. Concrete rows carry their data; the owner paints them.
 pub trait ListRow: Any {
     /// Identity used to keep the selection, focus and scroll position across refreshes.
-    fn key(&self) -> String;
+    fn key(&self) -> &str;
     /// Logical height: 32 (group header, summary), 36 (one-line) or 44 (two-line).
     fn logical_height(&self) -> i32;
     /// Whether the row can be selected (group headers and summaries cannot).
@@ -152,6 +154,30 @@ pub trait ListRow: Any {
 }
 
 pub type Row = Rc<dyn ListRow>;
+
+/// A selected row, found by its key. Holding the rows, not copies of their keys, keeps selecting and
+/// clearing 50,000 of them quick.
+struct Selected(Row);
+
+impl Borrow<str> for Selected {
+    fn borrow(&self) -> &str {
+        self.0.key()
+    }
+}
+
+impl Hash for Selected {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.key().hash(state);
+    }
+}
+
+impl PartialEq for Selected {
+    fn eq(&self, other: &Selected) -> bool {
+        self.0.key() == other.0.key()
+    }
+}
+
+impl Eq for Selected {}
 
 /// Per-row paint state handed to the owner's painter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -175,7 +201,7 @@ pub struct VirtualList {
     kit: Kit,
     rows: RefCell<Vec<Row>>,
     offsets: RefCell<Vec<i32>>,
-    selected: RefCell<HashSet<String>>,
+    selected: RefCell<HashSet<Selected>>,
     focus: Cell<i32>,
     anchor: Cell<i32>,
     hover: Cell<i32>,
@@ -238,10 +264,6 @@ impl VirtualList {
         list
     }
 
-    pub fn rows(&self) -> Vec<Row> {
-        self.rows.borrow().clone()
-    }
-
     pub fn row_count(&self) -> usize {
         self.rows.borrow().len()
     }
@@ -269,13 +291,13 @@ impl VirtualList {
         self.kit.invalidate();
     }
 
-    pub fn selected_keys(&self) -> HashSet<String> {
-        self.selected.borrow().clone()
+    pub fn selected_count(&self) -> usize {
+        self.selected.borrow().len()
     }
 
     pub fn selected_rows(&self) -> Vec<Row> {
         let selected = self.selected.borrow();
-        self.rows.borrow().iter().filter(|row| selected.contains(&row.key())).cloned().collect()
+        self.rows.borrow().iter().filter(|row| selected.contains(row.key())).cloned().collect()
     }
 
     pub fn focused_row(&self) -> Option<Row> {
@@ -290,19 +312,12 @@ impl VirtualList {
 
     /// Replaces the rows, keeping the selection, focus and scroll position by identity.
     pub fn set_rows(&self, rows: Vec<Row>) {
-        let focus_key = self.focused_row().map(|r| r.key());
-        let anchor_key = {
-            let anchor = self.anchor.get();
-            let current = self.rows.borrow();
-            (anchor >= 0 && (anchor as usize) < current.len()).then(|| current[anchor as usize].key())
-        };
-        let mut top_key = None;
-        let mut top_delta = 0.0;
+        let key_of = |index: i32| self.row(index).map(|r| r.key().to_string());
+        let focus_key = key_of(self.focus.get());
+        let anchor_key = key_of(self.anchor.get());
         let top = self.index_at(self.scroll.get());
-        if top >= 0 {
-            top_key = Some(self.rows.borrow()[top as usize].key());
-            top_delta = self.scroll.get() - self.offsets.borrow()[top as usize] as f32;
-        }
+        let top_key = key_of(top);
+        let top_delta = if top >= 0 { self.scroll.get() - self.offsets.borrow()[top as usize] as f32 } else { 0.0 };
         let dpi = self.kit.dpi();
         let mut offsets = Vec::with_capacity(rows.len() + 1);
         offsets.push(0);
@@ -310,15 +325,17 @@ impl VirtualList {
             let last = *offsets.last().unwrap_or(&0);
             offsets.push(last + theme::s(dpi, row.logical_height()));
         }
-        let keys: HashSet<String> = rows.iter().map(|r| r.key()).collect();
-        *self.rows.borrow_mut() = rows;
-        *self.offsets.borrow_mut() = offsets;
         let selection_changed = {
             let mut selected = self.selected.borrow_mut();
             let before = selected.len();
-            selected.retain(|key| keys.contains(key));
+            if before > 0 {
+                let still_there: HashSet<Selected> = rows.iter().filter(|r| selected.contains(r.key())).map(|r| Selected(r.clone())).collect();
+                *selected = still_there;
+            }
             selected.len() != before
         };
+        *self.rows.borrow_mut() = rows;
+        *self.offsets.borrow_mut() = offsets;
         self.focus.set(focus_key.map_or(-1, |k| self.index_of_key(&k)));
         self.anchor.set(anchor_key.map_or(-1, |k| self.index_of_key(&k)));
         if let Some(key) = top_key {
@@ -357,7 +374,7 @@ impl VirtualList {
             let mut selected = self.selected.borrow_mut();
             selected.clear();
             if row.selectable() {
-                selected.insert(row.key());
+                selected.insert(Selected(row));
             }
         }
         self.focus.set(index);
@@ -368,7 +385,7 @@ impl VirtualList {
     }
 
     pub fn is_selected(&self, row: &Row) -> bool {
-        self.selected.borrow().contains(&row.key())
+        self.selected.borrow().contains(row.key())
     }
 
     /// Adds or removes one row from the selection, as Ctrl+click does.
@@ -376,15 +393,16 @@ impl VirtualList {
         let Some(row) = self.row(index).filter(|r| r.selectable()) else {
             return;
         };
-        let key = row.key();
-        {
-            let mut selected = self.selected.borrow_mut();
-            if !selected.remove(&key) {
-                selected.insert(key);
-            }
-        }
+        self.toggle(&row);
         self.kit.invalidate();
         self.selection_changed();
+    }
+
+    fn toggle(&self, row: &Row) {
+        let mut selected = self.selected.borrow_mut();
+        if !selected.remove(row.key()) {
+            selected.insert(Selected(row.clone()));
+        }
     }
 
     fn row(&self, index: i32) -> Option<Row> {
@@ -467,7 +485,7 @@ impl VirtualList {
             if let Some(row) = rows.get(i as usize)
                 && row.selectable()
             {
-                selected.insert(row.key());
+                selected.insert(Selected(row.clone()));
             }
         }
     }
@@ -540,17 +558,18 @@ impl KitControl for VirtualList {
         let first = self.index_at(self.scroll.get()).max(0);
         let painter = self.row_painter.borrow().clone();
         let focused = self.kit.focused() && keyboard_cues();
-        let rows = self.rows();
-        let selected = self.selected.borrow().clone();
-        for i in first as usize..rows.len() {
-            let bounds = self.row_bounds(i as i32);
+        for i in first.. {
+            // One row at a time: the painter is the owner's code, so nothing stays borrowed for it.
+            let Some(row) = self.row(i) else {
+                break;
+            };
+            let bounds = self.row_bounds(i);
             if bounds.top >= height {
                 break;
             }
-            let row = &rows[i];
-            let state = RowState { hover: i as i32 == self.hover.get(), selected: selected.contains(&row.key()), focus: focused && i as i32 == self.focus.get(), pressed: false };
+            let state = RowState { hover: i == self.hover.get(), selected: self.is_selected(&row), focus: focused && i == self.focus.get(), pressed: false };
             if let Some(painter) = &painter {
-                painter(g, row, bounds, state);
+                painter(g, &row, bounds, state);
             }
         }
         scrollbar(g, self.track(), height as f32, self.content_height() as f32, self.scroll.get(), self.scroll_hover.get() || self.dragging.get(), dpi);
@@ -632,13 +651,7 @@ impl KitControl for VirtualList {
             return;
         }
         if control_down() {
-            let key = row.key();
-            {
-                let mut selected = self.selected.borrow_mut();
-                if !selected.remove(&key) {
-                    selected.insert(key);
-                }
-            }
+            self.toggle(&row);
             self.focus.set(index);
             self.anchor.set(index);
         } else if shift_down() && self.anchor.get() >= 0 {
@@ -648,7 +661,7 @@ impl KitControl for VirtualList {
             {
                 let mut selected = self.selected.borrow_mut();
                 selected.clear();
-                selected.insert(row.key());
+                selected.insert(Selected(row));
             }
             self.focus.set(index);
             self.anchor.set(index);
@@ -730,13 +743,7 @@ impl KitControl for VirtualList {
                     self.fire_activated(&row);
                     return true;
                 }
-                let key = row.key();
-                {
-                    let mut selected = self.selected.borrow_mut();
-                    if !selected.remove(&key) {
-                        selected.insert(key);
-                    }
-                }
+                self.toggle(&row);
                 self.anchor.set(self.focus.get());
                 self.kit.invalidate();
                 self.selection_changed();
@@ -754,7 +761,7 @@ impl KitControl for VirtualList {
                     let rows = self.rows.borrow();
                     let mut selected = self.selected.borrow_mut();
                     selected.clear();
-                    selected.extend(rows.iter().filter(|r| r.selectable()).map(|r| r.key()));
+                    selected.extend(rows.iter().filter(|r| r.selectable()).cloned().map(Selected));
                 }
                 self.kit.invalidate();
                 self.selection_changed();
@@ -786,5 +793,60 @@ impl KitControl for VirtualList {
 
     fn activates_on_keys(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Line(String, bool);
+
+    impl ListRow for Line {
+        fn key(&self) -> &str {
+            &self.0
+        }
+        fn logical_height(&self) -> i32 {
+            44
+        }
+        fn selectable(&self) -> bool {
+            self.1
+        }
+        fn accessible_name(&self) -> String {
+            self.0.clone()
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    fn rows(keys: &[&str]) -> Vec<Row> {
+        keys.iter().map(|key| Rc::new(Line(key.to_string(), !key.starts_with("group"))) as Row).collect()
+    }
+
+    #[test]
+    fn the_selection_follows_the_rows_by_their_keys() {
+        theme::set_dpi_override(Some(96));
+        let list = VirtualList::new();
+        let changes = Rc::new(Cell::new(0));
+        let count = changes.clone();
+        list.on_selection_changed.set(move || count.set(count.get() + 1));
+        let selected = || list.selected_rows().iter().map(|r| r.key().to_string()).collect::<Vec<_>>();
+
+        list.set_rows(rows(&["group:a", "1", "2", "group:b", "3"]));
+        list.select_range(0, 4);
+        assert_eq!((selected(), list.selected_count()), (vec!["1".into(), "2".into(), "3".into()], 3), "headers are not selected");
+        // A refresh brings new rows for the same events, in another order, and one is gone.
+        list.set_rows(rows(&["group:a", "4", "3", "1"]));
+        assert_eq!((selected(), list.selected_count(), changes.get()), (vec!["3".into(), "1".into()], 2, 1));
+        list.set_rows(rows(&["1", "3", "5"]));
+        assert_eq!(changes.get(), 1, "all of them are still there");
+        list.toggle_selection(0);
+        list.toggle_selection(2);
+        assert_eq!(selected(), ["3", "5"]);
+        list.select_only(0);
+        assert!(selected() == ["1"] && list.is_selected(&rows(&["1"])[0]));
+        list.clear_selection();
+        assert_eq!((list.selected_count(), changes.get()), (0, 5));
     }
 }

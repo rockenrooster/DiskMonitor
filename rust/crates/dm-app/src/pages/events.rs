@@ -8,11 +8,12 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use dm_core::drives::DriveSnapshot;
-use dm_core::events::store::EventRef;
+use dm_core::events::store::{EventRef, ReadState};
 use dm_core::events::{DiskEvent, ErrorKind, Tier, rules};
 use dm_core::services::AppServices;
 use dm_core::settings::EVENTS_GROUP_BY_CHOICES;
 use dm_core::time::{self, TICKS_PER_MINUTE, UtcTime};
+use dm_core::win::{contains_folded, fold_case};
 use dm_core::{format, strings};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_RETURN};
@@ -37,12 +38,17 @@ use crate::ui::{clipboard, draw, file_dialog, win};
 
 /// One row of the Events list: a single event, or a recurring problem (one group key) combined.
 pub struct EventGroup {
-    pub group_id: String,
+    /// The key the combined events share; a single event goes by its own.
+    combined: Option<String>,
     pub events: Vec<EventRef>,
     pub unread_count: i64,
 }
 
 impl EventGroup {
+    pub fn group_id(&self) -> &str {
+        self.combined.as_deref().unwrap_or(&self.events[0].key)
+    }
+
     pub fn latest(&self) -> &DiskEvent {
         &self.events[0]
     }
@@ -57,8 +63,8 @@ impl EventGroup {
 }
 
 impl ListRow for EventGroup {
-    fn key(&self) -> String {
-        self.group_id.clone()
+    fn key(&self) -> &str {
+        self.group_id()
     }
 
     fn logical_height(&self) -> i32 {
@@ -76,7 +82,8 @@ impl ListRow for EventGroup {
 }
 
 struct GroupHeaderRow {
-    id: String,
+    /// "group:" and the id of the group.
+    key: String,
     label: String,
     count: i64,
     tier: Option<Tier>,
@@ -84,9 +91,15 @@ struct GroupHeaderRow {
     collapsed: bool,
 }
 
+impl GroupHeaderRow {
+    fn id(&self) -> &str {
+        self.key.strip_prefix("group:").unwrap_or(&self.key)
+    }
+}
+
 impl ListRow for GroupHeaderRow {
-    fn key(&self) -> String {
-        format!("group:{}", self.id)
+    fn key(&self) -> &str {
+        &self.key
     }
 
     fn logical_height(&self) -> i32 {
@@ -112,8 +125,8 @@ struct SummaryRow {
 }
 
 impl ListRow for SummaryRow {
-    fn key(&self) -> String {
-        "summary".into()
+    fn key(&self) -> &str {
+        "summary"
     }
 
     fn logical_height(&self) -> i32 {
@@ -135,6 +148,24 @@ impl ListRow for SummaryRow {
 
 fn as_group(row: &Row) -> Option<&EventGroup> {
     row.as_any().downcast_ref::<EventGroup>()
+}
+
+/// What the user searches for, prepared once for all events.
+struct Search {
+    folded: String,
+    /// An event id is found only as a whole.
+    event_id: Option<i32>,
+}
+
+impl Search {
+    fn new(text: &str) -> Search {
+        Search { folded: fold_case(text), event_id: text.parse().ok().filter(|id: &i32| id.to_string() == text) }
+    }
+
+    fn matches(&self, item: &DiskEvent) -> bool {
+        self.event_id == Some(item.event_id)
+            || [&item.title, &item.message, &item.device_text, &item.provider, &item.rule_id].into_iter().any(|text| contains_folded(text, &self.folded))
+    }
 }
 
 thread_local! {
@@ -239,7 +270,7 @@ impl EventsPage {
             collapsed: RefCell::new(HashSet::new()),
             drive_numbers: RefCell::new(vec![None]),
             rows: RefCell::new(Vec::new()),
-            groups: RefCell::new(Vec::new()),
+            groups: RefCell::default(),
             total: Cell::new(0),
             unread_only: Cell::new(false),
             disk: Cell::new(None),
@@ -377,10 +408,7 @@ impl EventsPage {
                 page.on_row_action(row, action);
             }
         }));
-        self.list.on_selection_changed.set(on(|p| {
-            let selected: Vec<Rc<EventGroup>> = p.selected_groups();
-            p.selection.refresh(selected.len());
-        }));
+        self.list.on_selection_changed.set(on(|p| p.selection.refresh(p.list.selected_count())));
         let me = self.me.clone();
         *self.list.on_context_menu.borrow_mut() = Some(Rc::new(move |row, x, y| {
             if let Some(page) = me.upgrade()
@@ -480,12 +508,14 @@ impl EventsPage {
     }
 
     fn group_of(&self, row: &Row) -> Option<Rc<EventGroup>> {
-        let id = as_group(row)?.group_id.clone();
-        self.groups.borrow().iter().find(|g| g.group_id == id).cloned()
+        let id = as_group(row)?.group_id();
+        self.groups.borrow().iter().find(|g| g.group_id() == id).cloned()
     }
 
     fn selected_groups(&self) -> Vec<Rc<EventGroup>> {
-        self.list.selected_rows().iter().filter_map(|r| self.group_of(r)).collect()
+        let groups = self.groups.borrow();
+        let by_id: HashMap<&str, &Rc<EventGroup>> = groups.iter().map(|g| (g.group_id(), g)).collect();
+        self.list.selected_rows().iter().filter_map(|r| by_id.get(as_group(r)?.group_id()).map(|g| Rc::clone(g))).collect()
     }
 
     fn set_grouping(&self, index: usize) {
@@ -496,7 +526,7 @@ impl EventsPage {
         self.apply(false);
     }
 
-    fn matches(&self, item: &DiskEvent, now: UtcTime, search: &str) -> bool {
+    fn matches(&self, item: &DiskEvent, now: UtcTime, search: &Search, read: &ReadState) -> bool {
         let window = match self.range.selected_index() {
             0 => Some(24.0 * 3600.0),
             1 => Some(7.0 * 86400.0),
@@ -517,25 +547,19 @@ impl EventsPage {
                 return false;
             }
         }
-        if self.unread_only.get() && !self.services().events.is_unread(item) {
+        if self.unread_only.get() && !read.is_unread(item) {
             return false;
         }
-        if !search.is_empty() {
-            let needle = search.to_lowercase();
-            let contains = |text: &str| text.to_lowercase().contains(&needle);
-            if !contains(&item.title) && !contains(&item.message) && !contains(&item.device_text) && !contains(&item.provider) && !contains(&item.rule_id) && item.event_id.to_string() != search {
-                return false;
-            }
-        }
-        true
+        search.matches(item)
     }
 
     /// Events that pass every filter (range, drive, kind, show, search, tiers).
     fn filtered_events(&self) -> Vec<EventRef> {
         let now = time::now();
-        let search = self.search_text.borrow().clone();
+        let search = Search::new(&self.search_text.borrow());
+        let read = self.services().events.read_view();
         let tiers = self.tiers.borrow().clone();
-        self.services().events.snapshot().iter().filter(|item| self.matches(item, now, &search) && (tiers.is_empty() || tiers.contains(&item.tier))).cloned().collect()
+        self.services().events.snapshot().iter().filter(|item| self.matches(item, now, &search, &read) && (tiers.is_empty() || tiers.contains(&item.tier))).cloned().collect()
     }
 
     fn apply(&self, from_data: bool) {
@@ -546,13 +570,14 @@ impl EventsPage {
         self.update_drive_choices(&all);
 
         // The other filters, counts per tier from the same predicate, then the tier chips.
-        let search = self.search_text.borrow().clone();
+        let search = Search::new(&self.search_text.borrow());
+        let read = services.events.read_view();
         let tiers = self.tiers.borrow().clone();
         let mut tier_counts: HashMap<Tier, i64> = Tier::DESCENDING.iter().map(|&t| (t, 0)).collect();
         let mut passing: Vec<EventRef> = Vec::new();
         let mut base_count = 0;
         for item in all.iter() {
-            if !self.matches(item, now, &search) {
+            if !self.matches(item, now, &search, &read) {
                 continue;
             }
             base_count += 1;
@@ -578,31 +603,28 @@ impl EventsPage {
         // Combine repeats.
         let mut groups: Vec<Rc<EventGroup>> = Vec::new();
         if services.settings().group_similar {
-            let mut by_key: HashMap<String, Vec<EventRef>> = HashMap::new();
-            let mut order: Vec<String> = Vec::new();
+            let mut by_key: HashMap<String, usize> = HashMap::new();
+            let mut lists: Vec<Vec<EventRef>> = Vec::new();
             for item in &passing {
-                let key = item.group_key();
-                by_key.entry(key.clone()).or_insert_with(|| {
-                    order.push(key.clone());
-                    Vec::new()
+                let index = *by_key.entry(item.group_key()).or_insert_with(|| {
+                    lists.push(Vec::new());
+                    lists.len() - 1
                 });
-                by_key.get_mut(&key).expect("just inserted").push(item.clone());
+                lists[index].push(item.clone());
             }
-            for key in order {
-                let list = by_key.remove(&key).unwrap_or_default();
-                let unread = list.iter().filter(|e| services.events.is_unread(e)).count() as i64;
-                groups.push(Rc::new(EventGroup { group_id: key, events: list, unread_count: unread }));
+            for list in lists {
+                let unread = list.iter().filter(|e| read.is_unread(e)).count() as i64;
+                groups.push(Rc::new(EventGroup { combined: Some(list[0].group_key()), events: list, unread_count: unread }));
             }
         } else {
             for item in &passing {
-                let unread = if services.events.is_unread(item) { 1 } else { 0 };
-                groups.push(Rc::new(EventGroup { group_id: item.key.clone(), events: vec![item.clone()], unread_count: unread }));
+                groups.push(Rc::new(EventGroup { combined: None, events: vec![item.clone()], unread_count: read.is_unread(item) as i64 }));
             }
         }
 
         // Group by tier, drive, or none.
         let mut rows: Vec<Row> = Vec::new();
-        let filtered = !tiers.is_empty() || !self.kinds.borrow().is_empty() || self.disk.get().is_some() || self.unread_only.get() || self.range.selected_index() != 3 || !search.is_empty();
+        let filtered = !tiers.is_empty() || !self.kinds.borrow().is_empty() || self.disk.get().is_some() || self.unread_only.get() || self.range.selected_index() != 3 || !search.folded.is_empty();
         if filtered && !self.search.kit().visible() {
             rows.push(Rc::new(SummaryRow { shown: passing.len() as i64, total: self.total.get() }));
         }
@@ -634,7 +656,7 @@ impl EventsPage {
             rows.extend(groups.iter().map(|g| g.clone() as Row));
         }
 
-        *self.groups.borrow_mut() = groups.clone();
+        *self.groups.borrow_mut() = groups;
         let list_hover = {
             let (sx, sy) = win::cursor_pos();
             let (x, y) = win::screen_to_client(self.list.kit().hwnd(), sx, sy);
@@ -642,8 +664,11 @@ impl EventsPage {
         };
         let frozen = from_data && !self.rows.borrow().is_empty() && ((list_hover && self.list.kit().visible()) || self.drawer.visible() || self.list.focus_index() > 0);
         if frozen {
-            let shown: HashSet<String> = self.rows.borrow().iter().map(|r| r.key()).collect();
-            let pending = rows.iter().filter(|r| as_group(r).is_some() && !shown.contains(&r.key())).count() as i64;
+            let pending = {
+                let shown = self.rows.borrow();
+                let shown: HashSet<&str> = shown.iter().map(|r| r.key()).collect();
+                rows.iter().filter(|r| as_group(r).is_some() && !shown.contains(r.key())).count() as i64
+            };
             if pending > 0 {
                 *self.pending_rows.borrow_mut() = Some(rows);
                 self.frame.set_pending_count(pending);
@@ -660,9 +685,10 @@ impl EventsPage {
         if self.drawer.visible()
             && let Some(open) = self.drawer.group()
         {
-            match groups.iter().find(|g| g.group_id == open.group_id) {
+            let updated = self.groups.borrow().iter().find(|g| g.group_id() == open.group_id()).cloned();
+            match updated {
                 None => self.close_drawer(true),
-                Some(updated) => self.drawer.show(updated.clone(), services.drives.current()),
+                Some(updated) => self.drawer.show(updated, services.drives.current()),
             }
         }
     }
@@ -673,7 +699,7 @@ impl EventsPage {
         }
         let collapsed = self.collapsed.borrow().contains(id);
         let count = members.iter().map(|m| m.count() as i64).sum();
-        rows.push(Rc::new(GroupHeaderRow { id: id.to_string(), label: label.to_string(), count, tier, drive_group: drive, collapsed }));
+        rows.push(Rc::new(GroupHeaderRow { key: format!("group:{id}"), label: label.to_string(), count, tier, drive_group: drive, collapsed }));
         if !collapsed {
             rows.extend(members.into_iter().map(|m| m as Row));
         }
@@ -697,8 +723,7 @@ impl EventsPage {
     fn update_chrome(&self) {
         let services = self.services();
         self.mark_all.kit().set_enabled(services.events.unread().total() > 0);
-        let rows = self.rows.borrow().clone();
-        let empty = rows.is_empty() || rows.iter().all(|r| r.as_any().downcast_ref::<SummaryRow>().is_some());
+        let empty = self.rows.borrow().iter().all(|r| r.as_any().downcast_ref::<SummaryRow>().is_some());
         let loading = services.monitor.is_loading() && self.total.get() == 0;
         self.list.loading.set(loading);
         self.empty.kit().set_visible(empty && !loading);
@@ -788,7 +813,7 @@ impl EventsPage {
         let s = k.sc();
         let dpi = k.dpi();
         let item = group.latest();
-        let open = self.drawer.visible() && self.drawer.group().is_some_and(|g| g.group_id == group.group_id);
+        let open = self.drawer.visible() && self.drawer.group().is_some_and(|g| g.group_id() == group.group_id());
         let selected = state.selected || open;
         lists::row_background(g, rf, state.hover, selected, 32.0 * s, dpi);
         let behind = if selected {
@@ -871,8 +896,8 @@ impl EventsPage {
             if action == "toggle" {
                 {
                     let mut collapsed = self.collapsed.borrow_mut();
-                    if !collapsed.remove(&header.id) {
-                        collapsed.insert(header.id.clone());
+                    if !collapsed.remove(header.id()) {
+                        collapsed.insert(header.id().to_string());
                     }
                 }
                 self.apply(false);
@@ -885,7 +910,7 @@ impl EventsPage {
                     _ => self.open_drawer(&group),
                 }
             } else if action == "more" {
-                let bounds = self.list.row_bounds(self.list.index_of_key(&group.group_id));
+                let bounds = self.list.row_bounds(self.list.index_of_key(group.group_id()));
                 let (_, more, _) = self.action_rects(&group, bounds);
                 let (x, y) = win::client_to_screen(self.list.kit().hwnd(), more.left, more.bottom);
                 self.show_menu(&group, POINT { x, y });
@@ -915,7 +940,7 @@ impl EventsPage {
             self.close_drawer(true);
             return;
         };
-        let index = self.list.index_of_key(&group.group_id);
+        let index = self.list.index_of_key(group.group_id());
         self.list.select_only(index);
         self.open_drawer(&group);
     }
@@ -954,7 +979,7 @@ impl EventsPage {
     fn mark_all_read(&self) {
         let services = self.services().clone();
         let count = services.events.unread().total();
-        let before = services.events.capture_read_state();
+        let before = services.events.read_view();
         services.events.mark_all_read();
         let undo: Rc<dyn Fn()> = Rc::new(move || services.events.restore_read_state(before.clone()));
         let action = undo.clone();
@@ -979,7 +1004,7 @@ impl EventsPage {
         let mut entries = vec![MenuEntry::item(
             strings::ROW_DETAILS,
             page(Box::new(move |p| {
-                p.list.select_only(p.list.index_of_key(&g1.group_id));
+                p.list.select_only(p.list.index_of_key(g1.group_id()));
                 p.open_drawer(&g1);
             })),
         )
@@ -1116,7 +1141,7 @@ impl EventsPage {
     fn mark_selected_read(&self) {
         let events = self.selected_events();
         let services = self.services().clone();
-        let before = services.events.capture_read_state();
+        let before = services.events.read_view();
         services.events.mark_read(events.iter().map(|e| e.as_ref()));
         let undo: Rc<dyn Fn()> = Rc::new(move || services.events.restore_read_state(before.clone()));
         let action = undo.clone();
@@ -1294,7 +1319,7 @@ impl Page for EventsPage {
             self.close_drawer(true);
             return true;
         }
-        if !self.list.selected_keys().is_empty() {
+        if self.list.selected_count() > 0 {
             self.list.clear_selection();
             return true;
         }
@@ -1590,5 +1615,48 @@ impl KitControl for SelectionBar {
         draw::fill_rounded(g, r, k.sf(8.0), t.raised);
         draw::stroke_rounded(g, r, k.sf(8.0), t.stroke_strong, k.sc());
         draw::text(g, &strings::selected_count(self.count.get() as i64), &k.font(FontRole::BodyStrong), k.sf(16.0), k.height() as f32 / 2.0, t.text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(title: &str, message: &str, event_id: i32) -> DiskEvent {
+        DiskEvent {
+            key: format!("System|{event_id}|1"),
+            title: title.into(),
+            message: message.into(),
+            device_text: "C: · Samsung SSD 980 (Disk 0)".into(),
+            provider: "storahci".into(),
+            rule_id: "storahci:129".into(),
+            event_id,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn searching_finds_what_it_always_found() {
+        // Every text lowercased for every event, as the page did it.
+        let before = |item: &DiskEvent, search: &str| {
+            let needle = search.to_lowercase();
+            let contains = |text: &str| text.to_lowercase().contains(&needle);
+            contains(&item.title) || contains(&item.message) || contains(&item.device_text) || contains(&item.provider) || contains(&item.rule_id) || item.event_id.to_string() == search
+        };
+        let events = [
+            event("Bad block on disk", r"The device, \Device\Harddisk0\DR0, has a bad block.", 7),
+            event("Größe überschritten", "ÉCHEC du contrôleur — réinitialisé", 129),
+            event("不良ブロック", "デバイス \\Device\\Harddisk1\\DR1 に不良ブロックがあります。", 1129),
+        ];
+        let mut found = 0;
+        for search in ["bad", "BLOCK", "harddisk0\\dr0", "samsung ssd", "· S", "STORAHCI:129", "7", "07", "129", "29", "größe", "GRÖSSE", "échec DU", "ブロック", "デバイス \\device", "nothing", "-1", "é"] {
+            for item in &events {
+                let expected = before(item, search);
+                found += expected as i32;
+                assert_eq!(Search::new(search).matches(item), expected, "{search} in {}", item.title);
+            }
+        }
+        assert!(found > 20);
+        assert!(events.iter().all(|item| Search::new("").matches(item)));
     }
 }

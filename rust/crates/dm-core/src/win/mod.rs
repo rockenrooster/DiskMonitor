@@ -238,9 +238,10 @@ pub fn contains_folded(haystack: &str, needle_folded: &str) -> bool {
             .any(|window| window.iter().zip(needle).all(|(a, b)| a.to_ascii_uppercase() == *b));
     }
 
-    let hay: Vec<char> = haystack.chars().map(fold).collect();
-    let needle: Vec<char> = needle_folded.chars().collect();
-    needle.len() <= hay.len() && hay.windows(needle.len()).any(|window| window == needle.as_slice())
+    haystack.char_indices().any(|(start, _)| {
+        let mut rest = haystack[start..].chars().map(fold);
+        needle_folded.chars().all(|wanted| rest.next() == Some(wanted))
+    })
 }
 
 /// Bounds-checked little-endian field readers for buffers that come from the kernel,

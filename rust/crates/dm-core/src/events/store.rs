@@ -13,11 +13,18 @@ const MAX_EVENTS: usize = 50_000;
 /// A shared, immutable event. Snapshots hand out these, so copying the list copies pointers.
 pub type EventRef = Arc<DiskEvent>;
 
-/// A snapshot of which events are read, so "Mark as read" can be undone exactly.
+/// Which events are read at one moment: a cheap copy, to ask about many events without locking the
+/// store for each, and to undo "Mark as read" exactly.
 #[derive(Clone, Debug, Default)]
 pub struct ReadState {
     pub read_up_to_utc: UtcTime,
-    pub read_keys: HashSet<String>,
+    pub read_keys: Arc<HashSet<String>>,
+}
+
+impl ReadState {
+    pub fn is_unread(&self, item: &DiskEvent) -> bool {
+        item.time_utc > self.read_up_to_utc && !self.read_keys.contains(&item.key)
+    }
 }
 
 /// Unread counts per tier at one moment.
@@ -60,10 +67,9 @@ impl UnreadSummary {
 
 struct Inner {
     keys: HashSet<String>,
-    read_keys: HashSet<String>,
+    read: ReadState,
     events: Vec<EventRef>,
     snapshot: Option<Arc<Vec<EventRef>>>,
-    read_up_to_utc: UtcTime,
 }
 
 type Callback = Box<dyn Fn() + Send + Sync>;
@@ -96,7 +102,7 @@ impl EventStore {
         events.sort_by(|a, b| newest_first(a, b));
         EventStore {
             state,
-            inner: Mutex::new(Inner { keys, read_keys, events, snapshot: None, read_up_to_utc }),
+            inner: Mutex::new(Inner { keys, read: ReadState { read_up_to_utc, read_keys: Arc::new(read_keys) }, events, snapshot: None }),
             changed: Mutex::new(Vec::new()),
         }
     }
@@ -154,9 +160,9 @@ impl EventStore {
             inner.snapshot = None;
             // An event that is gone may come back, still read: its rule was muted, CHKDSK results were
             // turned off. Only its age ends that.
-            let Inner { keys, read_keys, .. } = &mut *inner;
-            read_keys.retain(|key| keys.contains(key) || time_in_key(key).is_some_and(|time| time >= oldest_kept_utc));
-            read_keys.clone()
+            let Inner { keys, read, .. } = &mut *inner;
+            Arc::make_mut(&mut read.read_keys).retain(|key| keys.contains(key) || time_in_key(key).is_some_and(|time| time >= oldest_kept_utc));
+            HashSet::clone(&read.read_keys)
         };
         self.state.update_if(|s| {
             let alerts = s.health_events.len();
@@ -193,22 +199,19 @@ impl EventStore {
         true
     }
 
-    fn is_unread_locked(inner: &Inner, item: &DiskEvent) -> bool {
-        item.time_utc > inner.read_up_to_utc && !inner.read_keys.contains(&item.key)
-    }
-
-    pub fn is_unread(&self, item: &DiskEvent) -> bool {
-        Self::is_unread_locked(&self.lock(), item)
+    /// Which events are read now.
+    pub fn read_view(&self) -> ReadState {
+        self.lock().read.clone()
     }
 
     pub fn unread(&self) -> UnreadSummary {
         let inner = self.lock();
         let mut summary = UnreadSummary::default();
         for item in &inner.events {
-            if item.time_utc <= inner.read_up_to_utc {
+            if item.time_utc <= inner.read.read_up_to_utc {
                 break; // newest first: everything after this is read
             }
-            if inner.read_keys.contains(&item.key) {
+            if !inner.read.is_unread(item) {
                 continue;
             }
             match item.tier {
@@ -226,14 +229,14 @@ impl EventStore {
             let mut inner = self.lock();
             let mut changed = false;
             for item in items {
-                if Self::is_unread_locked(&inner, item) {
-                    changed |= inner.read_keys.insert(item.key.clone());
+                if inner.read.is_unread(item) {
+                    changed |= Arc::make_mut(&mut inner.read.read_keys).insert(item.key.clone());
                 }
             }
             if !changed {
                 return;
             }
-            inner.read_keys.clone()
+            HashSet::clone(&inner.read.read_keys)
         };
         self.state.update(|s| s.read_keys = read_keys);
         self.raise_changed();
@@ -241,11 +244,7 @@ impl EventStore {
 
     pub fn mark_all_read(&self) {
         let now = UtcTime::now();
-        {
-            let mut inner = self.lock();
-            inner.read_up_to_utc = now;
-            inner.read_keys.clear();
-        }
+        self.lock().read = ReadState { read_up_to_utc: now, read_keys: Arc::default() };
         self.state.update(|s| {
             s.read_up_to_utc = now;
             s.read_keys.clear();
@@ -253,20 +252,12 @@ impl EventStore {
         self.raise_changed();
     }
 
-    pub fn capture_read_state(&self) -> ReadState {
-        let inner = self.lock();
-        ReadState { read_up_to_utc: inner.read_up_to_utc, read_keys: inner.read_keys.clone() }
-    }
-
+    /// Goes back to an earlier [`read_view`](Self::read_view).
     pub fn restore_read_state(&self, saved: ReadState) {
-        {
-            let mut inner = self.lock();
-            inner.read_up_to_utc = saved.read_up_to_utc;
-            inner.read_keys = saved.read_keys.clone();
-        }
+        self.lock().read = saved.clone();
         self.state.update(|s| {
             s.read_up_to_utc = saved.read_up_to_utc;
-            s.read_keys = saved.read_keys;
+            s.read_keys = HashSet::clone(&saved.read_keys);
         });
         self.raise_changed();
     }
@@ -294,9 +285,11 @@ mod tests {
         let snapshot = store.snapshot();
         store.mark_read([&*snapshot[0]]);
         assert_eq!(store.unread().critical, 0);
-        let saved = store.capture_read_state();
+        let saved = store.read_view();
+        assert!(!saved.is_unread(&snapshot[0]) && saved.is_unread(&snapshot[1]) && saved.is_unread(&snapshot[2]));
         store.mark_all_read();
         assert_eq!(store.unread().total(), 0);
+        assert!(saved.is_unread(&snapshot[1]) && !store.read_view().is_unread(&snapshot[1]), "a view stays as it was");
         store.restore_read_state(saved);
         assert_eq!(store.unread().total(), 2);
         // A reload keeps recent synthetic events.

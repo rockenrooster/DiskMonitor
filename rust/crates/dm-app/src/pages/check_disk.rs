@@ -69,6 +69,8 @@ pub struct CheckDiskPage {
     registered: Cell<bool>,
     focus_offer: Cell<bool>,
     ring_animating: Cell<bool>,
+    /// The CHKDSK run of the last refresh.
+    run_mark: Cell<(u64, bool)>,
     me: Weak<CheckDiskPage>,
 }
 
@@ -101,6 +103,7 @@ impl CheckDiskPage {
                 registered: Cell::new(false),
                 focus_offer: Cell::new(false),
                 ring_animating: Cell::new(false),
+                run_mark: Cell::new((0, false)),
                 me: me.clone(),
             }
         });
@@ -261,13 +264,19 @@ impl CheckDiskPage {
         }
     }
 
-    /// The running volume's ring in the volumes card, or `None` when no listed volume is running.
-    fn running_row_ring(&self) -> Option<RECT> {
+    /// The running volume's row in the volumes card, or `None` when no listed volume is running.
+    fn running_row(&self) -> Option<RECT> {
         let running = self.services().chkdsk.running_volume()?;
         let index = self.list.borrow().iter().position(|v| v.letter.eq_ignore_ascii_case(&running))?;
         let s = self.k().sc();
         let top = (TABLE_TOP + HEADER_HEIGHT + index as i32 * ROW_HEIGHT) as f32 * s;
-        Some(RECT { left: (458.0 * s).floor() as i32, top: top.floor() as i32, right: (478.0 * s).ceil() as i32, bottom: (top + ROW_HEIGHT as f32 * s).ceil() as i32 })
+        Some(RECT { left: 0, top: top.floor() as i32, right: self.volumes.kit_ref().width(), bottom: (top + ROW_HEIGHT as f32 * s).ceil() as i32 })
+    }
+
+    /// The progress ring in that row.
+    fn running_row_ring(&self) -> Option<RECT> {
+        let s = self.k().sc();
+        self.running_row().map(|row| RECT { left: (458.0 * s).floor() as i32, right: (478.0 * s).ceil() as i32, ..row })
     }
 
     fn focus_offer_when_ready(&self) {
@@ -352,6 +361,23 @@ impl CheckDiskPage {
             let row = RectF::new(s, y, card_width - 2.0 * s, ROW_HEIGHT as f32 * s);
             let selectable = volume.supports_chkdsk();
             let is_selected = selectable && selected.as_deref().is_some_and(|v| volume.letter.eq_ignore_ascii_case(v));
+            if selectable {
+                if is_selected {
+                    focus = card.target_count() as i32;
+                }
+                let letter = volume.letter.clone();
+                let me = self.me.clone();
+                card.add_target(CardTarget::new(row, &strings::volume_name(&volume.letter, &volume.label), move || {
+                    if let Some(page) = me.upgrade() {
+                        page.select(&letter);
+                    }
+                }));
+            }
+            y = row.bottom();
+            // While a scan runs only its ring is painted again; a row reaches as far as its dividing line.
+            if !g.shows(row.inflate(0.0, 2.0 * s)) {
+                continue;
+            }
             let hover = selectable && !is_selected && card.pointer_location().is_some_and(|(x, y)| row.contains(x as f32, y as f32));
             lists::row_background(g, row, hover, is_selected, 24.0 * s, dpi);
             let on_selected = is_selected && t.is_high_contrast;
@@ -369,7 +395,7 @@ impl CheckDiskPage {
             } else {
                 t.text2
             };
-            let cy = y + ROW_HEIGHT as f32 * s / 2.0;
+            let cy = row.y + ROW_HEIGHT as f32 * s / 2.0;
             draw::text(g, &volume.letter, &strong, 16.0 * s, cy, text);
             let label = if !volume.is_system {
                 volume.label.clone()
@@ -385,20 +411,7 @@ impl CheckDiskPage {
             draw::text_max(g, &volume.file_system, &body, 260.0 * s, cy, text2, (80.0 * s) as i32);
             draw::text_right(g, &format::size(volume.total_bytes as f64), &body, 440.0 * s, cy, text);
             self.paint_last_scan(g, volume, 460.0 * s, cy, selectable, on_selected);
-            if selectable {
-                if is_selected {
-                    focus = card.target_count() as i32;
-                }
-                let letter = volume.letter.clone();
-                let me = self.me.clone();
-                card.add_target(CardTarget::new(row, &strings::volume_name(&volume.letter, &volume.label), move || {
-                    if let Some(page) = me.upgrade() {
-                        page.select(&letter);
-                    }
-                }));
-            }
-            lists::divider(g, 16.0 * s, card_width - 16.0 * s, y + ROW_HEIGHT as f32 * s, dpi);
-            y += ROW_HEIGHT as f32 * s;
+            lists::divider(g, 16.0 * s, card_width - 16.0 * s, row.bottom(), dpi);
         }
         card.set_focus_target(focus);
 
@@ -564,8 +577,17 @@ impl Page for CheckDiskPage {
 
     fn deactivate(&self) {}
 
-    fn refresh_data(&self, _reasons: u32) {
+    fn refresh_data(&self, reasons: u32) {
         let services = self.services().clone();
+        let run = services.chkdsk.run_mark();
+        if self.run_mark.replace(run) == run && reasons == reason::CHKDSK {
+            // The same run, a little further.
+            self.scan.refresh();
+            if let Some(row) = self.running_row() {
+                win::invalidate_rect(self.volumes.kit_ref().hwnd(), row);
+            }
+            return;
+        }
         let mut list = services.drives.current().volumes.clone();
         list.sort_by_key(|v| v.letter.to_ascii_lowercase());
         let selectable = |letter: &str| list.iter().any(|v| v.supports_chkdsk() && v.letter.eq_ignore_ascii_case(letter));
@@ -835,8 +857,10 @@ impl ScanCard {
             let page = self.page.clone();
             win::animate(self.key(), move |_| {
                 if let Some(page) = page.upgrade() {
-                    let card = &page.scan;
-                    win::invalidate_rect(card.kit.hwnd(), RECT { left: 0, top: 0, right: card.kit.width(), bottom: card.kit.s(CONSOLE_TOP) });
+                    // What moves: the ring beside the heading while the prompt is open, then the progress line.
+                    let k = &page.scan.kit;
+                    let line = if page.services().chkdsk.is_waiting_for_approval() { HEADING_Y } else { PROGRESS_Y };
+                    win::invalidate_rect(k.hwnd(), RECT { left: 0, top: k.s(line - 16), right: k.width(), bottom: k.s(line + 16) });
                 }
             });
         } else {

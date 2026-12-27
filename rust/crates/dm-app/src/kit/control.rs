@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ui::draw;
-use crate::ui::gdip::{Color, Graphics, RectF};
+use crate::ui::gdip::{Canvas, Color, Graphics, RectF};
 use crate::ui::text::Font;
 use crate::ui::theme::{self, FontRole, Tokens};
 use crate::ui::win::{self, Wnd};
@@ -419,51 +419,63 @@ pub fn paint_child_focus_rings(hwnd: HWND, g: &mut Graphics, dpi: u32) {
 // --- the paint buffer ------------------------------------------------------------------------------------
 
 struct Buffer {
-    dc: HDC,
+    canvas: Canvas,
     bitmap: HBITMAP,
-    width: i32,
-    height: i32,
 }
 
 thread_local! {
     static BUFFER: RefCell<Option<Buffer>> = const { RefCell::new(None) };
 }
 
-/// Runs `paint` on a memory DC at least `width` x `height` (one buffer, grown as needed).
-pub fn with_buffer(width: i32, height: i32, paint: impl FnOnce(HDC)) {
-    let dc = BUFFER.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let grow = slot.as_ref().is_none_or(|b| b.width < width || b.height < height);
-        if grow {
-            let (old_w, old_h) = slot.as_ref().map_or((0, 0), |b| (b.width, b.height));
-            if let Some(old) = slot.take() {
-                unsafe {
-                    DeleteDC(old.dc);
-                    DeleteObject(old.bitmap);
-                }
-            }
-            let (w, h) = (width.max(old_w).max(1), height.max(old_h).max(1));
-            unsafe {
-                let screen = GetDC(std::ptr::null_mut());
-                let dc = CreateCompatibleDC(screen);
-                let mut info: BITMAPINFO = std::mem::zeroed();
-                info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-                info.bmiHeader.biWidth = w;
-                info.bmiHeader.biHeight = -h;
-                info.bmiHeader.biPlanes = 1;
-                info.bmiHeader.biBitCount = 32;
-                info.bmiHeader.biCompression = BI_RGB;
-                let mut bits = std::ptr::null_mut();
-                let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-                SelectObject(dc, bitmap);
-                ReleaseDC(std::ptr::null_mut(), screen);
-                *slot = Some(Buffer { dc, bitmap, width: w, height: h });
-            }
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.canvas.dc);
+            DeleteObject(self.bitmap);
         }
-        slot.as_ref().map(|b| b.dc).unwrap_or(std::ptr::null_mut())
+    }
+}
+
+/// Frees what painting keeps for the next time: the buffer, which is as large as the largest control
+/// ever painted (33 MB after a maximized 4K window), and the cached shapes, shadows and fonts.
+pub fn release_paint_memory() {
+    BUFFER.with(|buffer| drop(buffer.borrow_mut().take()));
+    draw::release();
+    theme::release_fonts();
+}
+
+/// Runs `paint` on a canvas of at least `width` x `height` (one buffer, grown as needed).
+pub fn with_buffer(width: i32, height: i32, paint: impl FnOnce(Canvas)) {
+    let canvas = BUFFER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let old = slot.as_ref().map(|b| b.canvas);
+        if let Some(canvas) = old.filter(|c| c.width >= width && c.height >= height) {
+            return canvas;
+        }
+        let (old_w, old_h) = old.map_or((0, 0), |c| (c.width, c.height));
+        drop(slot.take());
+        let (w, h) = (width.max(old_w).max(1), height.max(old_h).max(1));
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = w;
+            info.bmiHeader.biHeight = -h;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            SelectObject(dc, bitmap);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            let canvas = Canvas { dc, bits: bits.cast(), width: w, height: h };
+            *slot = Some(Buffer { canvas, bitmap });
+            canvas
+        }
     });
-    unsafe { SelectClipRgn(dc, std::ptr::null_mut()) };
-    paint(dc);
+    unsafe { SelectClipRgn(canvas.dc, std::ptr::null_mut()) };
+    paint(canvas);
 }
 
 fn paint_window<T: KitControl>(control: &T, hwnd: HWND) {
@@ -471,15 +483,17 @@ fn paint_window<T: KitControl>(control: &T, hwnd: HWND) {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let hdc = BeginPaint(hwnd, &mut ps);
         let (width, height) = win::client_size(hwnd);
-        if width > 0 && height > 0 {
-            with_buffer(width, height, |memory| {
+        // Only the part that changed is drawn and copied. While a scan runs, a ring and a progress line
+        // move sixty times a second in windows as large as the whole app.
+        let RECT { left, top, right, bottom } = ps.rcPaint;
+        if width > 0 && height > 0 && right > left && bottom > top {
+            with_buffer(width, height, |canvas| {
                 {
-                    let mut g = Graphics::from_hdc(memory);
-                    g.set_clip(RectF::new(0.0, 0.0, width as f32, height as f32));
-                    g.reset_clip();
+                    let mut g = Graphics::on_canvas(canvas);
+                    g.set_clip(RectF::new(left as f32, top as f32, (right - left) as f32, (bottom - top) as f32));
                     render_control(control, &mut g, width, height);
                 }
-                BitBlt(hdc, 0, 0, width, height, memory, 0, 0, SRCCOPY);
+                BitBlt(hdc, left, top, right - left, bottom - top, canvas.dc, left, top, SRCCOPY);
             });
         }
         EndPaint(hwnd, &ps);

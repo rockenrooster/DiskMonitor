@@ -12,7 +12,6 @@ use dm_core::services::AppServices;
 use dm_core::time::{self, LocalTime, UtcTime};
 use dm_core::{cli, demo, strings};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Gdi::GdiFlush;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::kit::menu::{KitMenu, MenuEntry};
@@ -123,6 +122,7 @@ pub fn run(args: &[String]) -> i32 {
     if std::fs::create_dir_all(&output).is_err() {
         return 1;
     }
+    dm_core::priority::window_open(true);
     crate::app::init_ui();
     theme::set_force_no_animation(true);
     time::pin(Some(demo_now()));
@@ -296,18 +296,18 @@ fn render(hwnd: HWND, offset: (i32, i32), canvas: &mut [u32], canvas_width: i32,
     if w <= 0 || h <= 0 {
         return;
     }
-    text::with_dib(w, h, |dc, bits| {
+    text::with_dib(w, h, |sheet| {
         match win::handler(hwnd) {
             Some(handler) => {
-                let mut g = Graphics::from_hdc(dc);
+                let mut g = Graphics::on_canvas(sheet);
                 handler.render(&mut g, w, h);
             }
             None => unsafe {
                 // A native window (a text box's edit control) prints itself.
-                SendMessageW(hwnd, WM_PRINT, dc as usize, (PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT) as isize);
+                SendMessageW(hwnd, WM_PRINT, sheet.dc as usize, (PRF_CLIENT | PRF_ERASEBKGND | PRF_NONCLIENT) as isize);
             },
         }
-        unsafe { GdiFlush() };
+        let bits = sheet.pixels();
         for y in 0..h {
             let cy = offset.1 + y;
             if cy < 0 || cy >= canvas_height {

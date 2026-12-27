@@ -344,6 +344,11 @@ pub fn font(role: FontRole, dpi: u32) -> Rc<Font> {
     })
 }
 
+/// Drops the cached fonts, when nothing is left to paint.
+pub fn release_fonts() {
+    FONTS.with(|fonts| fonts.borrow_mut().clear());
+}
+
 /// Forces a DPI for every control (the render harness and the DPI override only).
 pub fn set_dpi_override(dpi: Option<u32>) {
     DPI_OVERRIDE.with(|d| d.set(dpi));

@@ -15,7 +15,7 @@ use dm_core::time::UtcTime;
 use dm_core::{format, strings};
 use windows_sys::Win32::Foundation::HWND;
 
-use super::{EventFilter, Page, PageBase};
+use super::{EventFilter, Page, PageBase, reason};
 use crate::kit::buttons::{Button, ButtonVariant, Link};
 use crate::kit::control::{self, Kit, KitControl};
 use crate::kit::popups;
@@ -154,7 +154,10 @@ impl Page for DrivesPage {
         }
     }
 
-    fn refresh_data(&self, _reasons: u32) {
+    fn refresh_data(&self, reasons: u32) {
+        if reasons & (reason::DRIVES | reason::EVENTS | reason::SETTINGS) == 0 {
+            return;
+        }
         let services = &self.base.services;
         self.check.set_busy(services.drives.is_refreshing());
         let snapshot = services.drives.current();

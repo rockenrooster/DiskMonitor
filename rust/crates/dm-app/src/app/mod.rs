@@ -13,7 +13,7 @@ use dm_core::notify::links::{self, LinkTarget};
 use dm_core::notify::shell as shell_registration;
 use dm_core::services::AppServices;
 use dm_core::win::strip_prefix_ignore_case;
-use dm_core::{cli, errlog, ipc, paths, startup, strings, time};
+use dm_core::{cli, errlog, ipc, paths, priority, startup, strings, time};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
 use windows_sys::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
@@ -313,6 +313,7 @@ impl TrayApp {
         let main = match shell::current() {
             Some(main) => main,
             None => {
+                priority::window_open(true);
                 let main = MainWindow::create(&self.services, &self.last_page.borrow());
                 let active = self.window_active.clone();
                 *main.on_activated.borrow_mut() = Some(Box::new(move |value| active.store(value, Ordering::Relaxed)));
@@ -434,6 +435,11 @@ impl TrayApp {
         self.window_active.store(false, Ordering::Relaxed);
         if self.exiting.get() {
             return;
+        }
+        if shell::current().is_none() {
+            // Unless it was opened again meanwhile.
+            control::release_paint_memory();
+            priority::window_open(false);
         }
         if !self.services.settings().close_to_tray {
             self.exit_application();

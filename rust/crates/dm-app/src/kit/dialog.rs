@@ -310,13 +310,13 @@ impl Wnd for DialogHost {
                     let mut ps: PAINTSTRUCT = std::mem::zeroed();
                     let hdc = BeginPaint(hwnd, &mut ps);
                     let (w, h) = win::client_size(hwnd);
-                    control::with_buffer(w, h, |memory| {
+                    control::with_buffer(w, h, |canvas| {
                         let (dc, _, bw, bh) = dialog.backdrop.get();
                         if !dc.is_null() {
-                            BitBlt(memory, 0, 0, bw, bh, dc, 0, 0, SRCCOPY);
+                            BitBlt(canvas.dc, 0, 0, bw, bh, dc, 0, 0, SRCCOPY);
                         }
                         {
-                            let mut g = Graphics::from_hdc(memory);
+                            let mut g = Graphics::on_canvas(canvas);
                             if dc.is_null() {
                                 g.clear(theme::tokens().bg);
                             }
@@ -324,7 +324,7 @@ impl Wnd for DialogHost {
                             dialog.paint_surface(&mut g);
                             control::paint_child_focus_rings(hwnd, &mut g, dialog.dpi());
                         }
-                        BitBlt(hdc, 0, 0, w, h, memory, 0, 0, SRCCOPY);
+                        BitBlt(hdc, 0, 0, w, h, canvas.dc, 0, 0, SRCCOPY);
                     });
                     EndPaint(hwnd, &ps);
                 }

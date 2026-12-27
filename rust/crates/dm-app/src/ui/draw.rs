@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::rc::Rc;
 
 use super::gdip::{Bitmap, Color, CustomPen, Graphics, PIXEL_FORMAT_32BPP_ARGB, PIXEL_FORMAT_32BPP_PARGB, Path, RectF, pt};
@@ -38,9 +39,32 @@ thread_local! {
     static SHADOWS: RefCell<HashMap<(i32, i32, i32, u32, u32), Rc<(Bitmap, i32)>>> = RefCell::new(HashMap::new());
 }
 
+/// Cached shapes at most. Bars that move, or follow the width of the window, add one for every width.
+const MAX_ROUNDED: usize = 512;
+const MAX_SHADOWS: usize = 16;
+
 /// Drops cached shapes that depend on the theme (shadows carry its colour).
 pub fn clear_cache() {
     SHADOWS.with(|s| s.borrow_mut().clear());
+}
+
+/// Drops all cached shapes, when nothing is left to paint.
+pub fn release() {
+    clear_cache();
+    ROUNDED.with(|c| c.borrow_mut().clear());
+    ICONS.with(|c| c.borrow_mut().clear());
+    SEVERITY.with(|c| c.borrow_mut().clear());
+    STATES.with(|c| c.borrow_mut().clear());
+}
+
+/// The cached value of `key`, made if it is missing. A full cache is emptied first: what is on the
+/// screen is quickly there again.
+fn cached<K: Eq + Hash, V>(cache: &RefCell<HashMap<K, Rc<V>>>, limit: usize, key: K, make: impl FnOnce() -> V) -> Rc<V> {
+    let mut cache = cache.borrow_mut();
+    if cache.len() >= limit && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.entry(key).or_insert_with(|| Rc::new(make())).clone()
 }
 
 pub fn scale(dpi: u32) -> f32 {
@@ -49,15 +73,11 @@ pub fn scale(dpi: u32) -> f32 {
 
 fn rounded(width: f32, height: f32, radius: f32) -> Rc<Path> {
     ROUNDED.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((width.to_bits(), height.to_bits(), radius.to_bits()))
-            .or_insert_with(|| {
-                let path = Path::new();
-                icons::add_rounded_rect(&path, 0.0, 0.0, width, height, radius);
-                Rc::new(path)
-            })
-            .clone()
+        cached(cache, MAX_ROUNDED, (width.to_bits(), height.to_bits(), radius.to_bits()), || {
+            let path = Path::new();
+            icons::add_rounded_rect(&path, 0.0, 0.0, width, height, radius);
+            path
+        })
     })
 }
 
@@ -276,17 +296,13 @@ pub fn shadow(g: &Graphics, x: i32, y: i32, width: i32, height: i32, radius: i32
         return;
     }
     let key = (width, height, radius, dpi, color.to_argb());
-    let cached = SHADOWS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(key)
-            .or_insert_with(|| {
-                let margin = theme::sf(dpi, 30.0).ceil() as i32;
-                Rc::new((render_shadow(width, height, radius, theme::sf(dpi, 10.0), margin, color), margin))
-            })
-            .clone()
+    let shadow = SHADOWS.with(|cache| {
+        cached(cache, MAX_SHADOWS, key, || {
+            let margin = theme::sf(dpi, 30.0).ceil() as i32;
+            (render_shadow(width, height, radius, theme::sf(dpi, 10.0), margin, color), margin)
+        })
     });
-    g.draw_image(&cached.0, x - cached.1, y - cached.1);
+    g.draw_image(&shadow.0, x - shadow.1, y - shadow.1);
 }
 
 /// A progress ring: a 259° arc (72 % of the circle) from `start_degrees` (0 = 3 o'clock), clockwise.
@@ -376,4 +392,24 @@ fn gaussian_blur(source: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_cache_starts_over() {
+        let cache = RefCell::new(HashMap::new());
+        let made = std::cell::Cell::new(0);
+        let get = |key: i32| *cached(&cache, 3, key, || {
+            made.set(made.get() + 1);
+            key * 10
+        });
+        assert_eq!((get(1), get(2), get(3), get(1)), (10, 20, 30, 10));
+        assert_eq!((made.get(), cache.borrow().len()), (3, 3), "what is cached is not made again, full or not");
+        assert_eq!(get(4), 40);
+        assert_eq!((made.get(), cache.borrow().len()), (4, 1));
+        assert_eq!((get(1), cache.borrow().len()), (10, 2));
+    }
 }

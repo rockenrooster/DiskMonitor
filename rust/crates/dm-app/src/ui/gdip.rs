@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Graphics::Gdi::HDC;
+use windows_sys::Win32::Graphics::Gdi::{GdiFlush, HDC};
 use windows_sys::Win32::Graphics::GdiPlus::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 
@@ -89,6 +89,10 @@ impl RectF {
 
     pub fn is_empty(&self) -> bool {
         self.w <= 0.0 || self.h <= 0.0
+    }
+
+    pub fn intersects(&self, other: &RectF) -> bool {
+        self.x < other.right() && self.right() > other.x && self.y < other.bottom() && self.bottom() > other.y
     }
 }
 
@@ -277,6 +281,26 @@ pub const PIXEL_FORMAT_32BPP_RGB: i32 = 0x0002_2009;
 pub const PIXEL_FORMAT_32BPP_ARGB: i32 = 0x0026_200A;
 pub const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 
+/// A memory device context with 32-bit pixels, rows from the top down, that both GDI (text) and GDI+
+/// (shapes) draw into.
+#[derive(Clone, Copy)]
+pub struct Canvas {
+    pub dc: HDC,
+    pub bits: *mut u8,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Canvas {
+    /// The pixels as they are now, four bytes each: blue, green, red and one that means nothing.
+    pub fn pixels(&self) -> &[u8] {
+        unsafe {
+            GdiFlush();
+            std::slice::from_raw_parts(self.bits, self.width as usize * self.height as usize * 4)
+        }
+    }
+}
+
 pub struct Bitmap {
     raw: *mut GpBitmap,
     pub width: i32,
@@ -297,7 +321,7 @@ impl Bitmap {
     pub fn graphics(&self) -> Graphics {
         let mut g = null_mut();
         unsafe { GdipGetImageGraphicsContext(self.image(), &mut g) };
-        Graphics { raw: g, offset: (0.0, 0.0), clip: None }
+        Graphics { raw: g, offset: (0.0, 0.0), clip: None, canvas: None }
     }
 
     /// Reads or writes every pixel as 32-bit BGRA rows in `format`.
@@ -348,13 +372,28 @@ pub struct Graphics {
     raw: *mut GpGraphics,
     pub offset: (f32, f32),
     clip: Option<RectF>,
+    /// The device context for text and the bitmap over its pixels, when it draws on a canvas.
+    canvas: Option<(HDC, Bitmap)>,
 }
 
 impl Graphics {
     pub fn from_hdc(hdc: HDC) -> Graphics {
         let mut g = null_mut();
         unsafe { GdipCreateFromHDC(hdc, &mut g) };
-        Graphics { raw: g, offset: (0.0, 0.0), clip: None }
+        Graphics { raw: g, offset: (0.0, 0.0), clip: None, canvas: None }
+    }
+
+    /// Draws on the canvas's pixels themselves. Through the device context the result is the same, but
+    /// every shape goes through the kernel and takes several times as long. The canvas must outlive it.
+    pub fn on_canvas(canvas: Canvas) -> Graphics {
+        let (mut raw, mut g) = (null_mut(), null_mut());
+        unsafe {
+            GdiFlush(); // what GDI drew before
+            GdipCreateBitmapFromScan0(canvas.width, canvas.height, canvas.width * 4, PIXEL_FORMAT_32BPP_RGB, canvas.bits, &mut raw);
+            GdipGetImageGraphicsContext(raw.cast(), &mut g);
+        }
+        let bitmap = Bitmap { raw, width: canvas.width, height: canvas.height };
+        Graphics { raw: g, offset: (0.0, 0.0), clip: None, canvas: Some((canvas.dc, bitmap)) }
     }
 
     /// Anti-aliasing with a half-pixel offset, so a 1 px line at x + 0.5 covers one pixel column.
@@ -392,6 +431,11 @@ impl Graphics {
     pub fn reset_clip(&mut self) {
         unsafe { GdipResetClip(self.raw) };
         self.clip = None;
+    }
+
+    /// Whether anything drawn in `rect` can show. What cannot need not be drawn: it takes as long.
+    pub fn shows(&self, rect: RectF) -> bool {
+        self.clip().is_none_or(|clip| rect.intersects(&clip))
     }
 
     pub fn clip(&self) -> Option<RectF> {
@@ -484,12 +528,19 @@ impl Graphics {
 
     /// The device context, for GDI text. Release it before drawing with GDI+ again.
     pub fn hdc(&self) -> HDC {
+        if let Some((dc, _)) = &self.canvas {
+            return *dc;
+        }
         let mut hdc = null_mut();
         unsafe { GdipGetDC(self.raw, &mut hdc) };
         hdc
     }
 
     pub fn release_hdc(&self, hdc: HDC) {
+        if self.canvas.is_some() {
+            unsafe { GdiFlush() }; // GDI may still hold the text back; shapes that follow must cover it
+            return;
+        }
         unsafe { GdipReleaseDC(self.raw, hdc) };
     }
 }
@@ -523,4 +574,72 @@ pub fn family_metrics(family: &str) -> Option<FamilyMetrics> {
         GdipDeleteFontFamily(handle);
     }
     Some(FamilyMetrics { em: em as f32, ascent: ascent as f32, descent: descent as f32, line_spacing: spacing as f32 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{draw, text};
+
+    /// Shapes, text, shapes over text, and a clip rectangle, as the controls use them.
+    fn scene(g: &mut Graphics, clip: Option<RectF>) {
+        if let Some(clip) = clip {
+            g.set_clip(clip);
+        }
+        g.set_smoothing(false);
+        g.fill_rect(RectF::new(0.0, 0.0, 200.0, 120.0), Color::hex(0xF3F3F3));
+        g.prepare_shapes();
+        draw::fill_rounded(g, RectF::new(10.0, 8.0, 150.0, 90.0), 8.0, Color::WHITE);
+        draw::stroke_rounded(g, RectF::new(10.0, 8.0, 150.0, 90.0), 8.0, Color::hex(0xD0D0D0), 1.0);
+        let font = text::Font::new("Segoe UI", 14.0);
+        text::draw(g, "Scanning D: 41 %", &font, 20.0, 30.0, Color::BLACK, Some(100));
+        draw::fill_rounded(g, RectF::new(30.0, 24.0, 40.0, 30.0), 4.0, Color::argb(128, 0, 95, 184));
+        text::draw(g, "over it", &font, 34.0, 44.0, Color::hex(0x005FB8), None);
+        g.draw_line(Color::hex(0x808080), 1.5, true, 12.0, 70.5, 190.0, 77.0);
+        draw::progress_ring(g, 120.0, 60.0, 9.0, 2.0, 33.0, Color::hex(0x005FB8));
+    }
+
+    fn colours(canvas: &Canvas) -> Vec<[u8; 3]> {
+        canvas.pixels().chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect()
+    }
+
+    #[test]
+    fn the_canvas_shows_what_a_device_context_shows() {
+        startup();
+        let through_dc = text::with_dib(200, 120, |canvas| {
+            scene(&mut Graphics::from_hdc(canvas.dc), None);
+            colours(&canvas)
+        });
+        let direct = |clip: Option<RectF>| {
+            text::with_dib(200, 120, |canvas| {
+                scene(&mut Graphics::on_canvas(canvas), clip);
+                colours(&canvas)
+            })
+        };
+        assert!(through_dc.iter().collect::<std::collections::HashSet<_>>().len() > 50, "the scene has shades");
+        assert!(direct(None) == through_dc);
+        // Painting only a part gives exactly that part, wherever its edges cut through shapes and text.
+        for (x, y, w, h) in [(0, 0, 200, 120), (33, 27, 21, 9), (111, 51, 18, 18), (0, 69, 200, 2), (199, 0, 1, 120)] {
+            let part = direct(Some(RectF::new(x as f32, y as f32, w as f32, h as f32)));
+            for (index, (part, whole)) in part.iter().zip(&through_dc).enumerate() {
+                let (px, py) = (index as i32 % 200, index as i32 / 200);
+                let inside = px >= x && px < x + w && py >= y && py < y + h;
+                assert_eq!(*part, if inside { *whole } else { [0, 0, 0] }, "{px},{py} of the part at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_lies_outside_the_clip_does_not_show() {
+        startup();
+        text::with_dib(20, 20, |canvas| {
+            let mut g = Graphics::on_canvas(canvas);
+            assert!(g.shows(RectF::new(500.0, 500.0, 1.0, 1.0)), "without a clip nothing is ruled out");
+            g.set_clip(RectF::new(5.0, 5.0, 10.0, 10.0));
+            assert!(g.shows(RectF::new(0.0, 0.0, 6.0, 6.0)) && g.shows(RectF::new(-100.0, 14.0, 900.0, 1.0)));
+            assert!(!g.shows(RectF::new(0.0, 0.0, 5.0, 20.0)) && !g.shows(RectF::new(0.0, 15.0, 20.0, 5.0)));
+            g.translate(10.0, 0.0);
+            assert!(g.shows(RectF::new(-6.0, 5.0, 2.0, 2.0)) && !g.shows(RectF::new(5.0, 5.0, 2.0, 2.0)), "in the coordinates it draws in");
+        });
+    }
 }

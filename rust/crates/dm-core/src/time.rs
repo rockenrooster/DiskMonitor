@@ -265,6 +265,29 @@ impl LocalTime {
     }
 }
 
+/// When each of the `count` local days up to and including `last` began, oldest first, and then when
+/// the day after it begins. With these, telling the day of a moment needs no conversion.
+pub fn day_starts(last: LocalTime, count: usize) -> Vec<UtcTime> {
+    let first = last.date().add_days(1 - count as i64);
+    (0..=count as i64).map(|day| start_of_day(first.add_days(day))).collect()
+}
+
+/// The first moment of a local day (given by its midnight). In a zone that changes its clocks at
+/// midnight there can be a day without one, which begins later.
+fn start_of_day(day: LocalTime) -> UtcTime {
+    let began = |moment: UtcTime| moment.to_local() >= day;
+    let midnight = day.to_utc();
+    if began(midnight) && !began(midnight.add_ticks(-1)) {
+        return midnight;
+    }
+    let (mut before, mut after) = (midnight.add_ticks(-TICKS_PER_DAY), midnight.add_ticks(TICKS_PER_DAY));
+    while after.0 - before.0 > 1 {
+        let middle = UtcTime(before.0 + (after.0 - before.0) / 2);
+        if began(middle) { after = middle } else { before = middle }
+    }
+    after
+}
+
 fn filetime_u64(ft: FILETIME) -> u64 {
     ((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64
 }
@@ -399,6 +422,27 @@ impl<'de> Deserialize<'de> for UtcTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_starts_agree_with_the_conversion_of_every_moment() {
+        // More than a year, so both clock changes are in it wherever there are any.
+        let today = UtcTime::from_parts(2026, 12, 26, 20, 15, 0).to_local();
+        let starts = day_starts(today, 400);
+        assert_eq!(starts.len(), 401);
+        assert!(starts.windows(2).all(|pair| pair[0] < pair[1]));
+        let check = |moment: UtcTime| {
+            let days_ago = (today.date().0 - moment.to_local().date().0) / TICKS_PER_DAY;
+            assert_eq!(starts.partition_point(|start| *start <= moment) as i64, (400 - days_ago).clamp(0, 401), "{}", moment.to_json_text());
+        };
+        for half_hour in 0..402 * 48 {
+            check(starts[400].add_minutes(47.0 - 30.0 * half_hour as f64));
+        }
+        for &start in &starts {
+            check(start);
+            check(start.add_ticks(-1));
+        }
+        assert_eq!(day_starts(today, 0), [starts[400]]);
+    }
 
     #[test]
     fn json_text_matches_system_text_json() {

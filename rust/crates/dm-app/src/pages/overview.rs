@@ -13,7 +13,7 @@ use dm_core::events::store::EventRef;
 use dm_core::notify::toast::ToastSetting;
 use dm_core::services::AppServices;
 use dm_core::state::ScanRecord;
-use dm_core::time::{self, TICKS_PER_DAY, UtcTime};
+use dm_core::time::{self, UtcTime};
 use dm_core::{format, startup, strings};
 use windows_sys::Win32::Foundation::HWND;
 
@@ -125,7 +125,7 @@ impl ViewModel {
         let mut last24: HashMap<Tier, i64> = Tier::DESCENDING.iter().map(|&tier| (tier, 0)).collect();
         let mut per_disk: HashMap<i32, HashMap<Tier, i64>> = HashMap::new();
         let mut per_day = vec![0.0; days.min(90).max(0) as usize];
-        let today = now.to_local().date();
+        let day_starts = time::day_starts(now.to_local(), per_day.len());
         for item in events.iter() {
             if now.seconds_since(item.time_utc) <= 24.0 * 3600.0 {
                 *last24.entry(item.tier).or_insert(0) += 1;
@@ -133,10 +133,10 @@ impl ViewModel {
             if let Some(disk) = item.disk_number {
                 *per_disk.entry(disk).or_default().entry(item.tier).or_insert(0) += 1;
             }
-            let days_ago = (today.0 - item.time_local().date().0) / TICKS_PER_DAY;
-            if days_ago >= 0 && (days_ago as usize) < per_day.len() {
-                let index = per_day.len() - 1 - days_ago as usize;
-                per_day[index] += 1.0;
+            // 0 is before the first day shown, the highest after today.
+            let day = day_starts.partition_point(|start| *start <= item.time_utc);
+            if (1..day_starts.len()).contains(&day) {
+                per_day[day - 1] += 1.0;
             }
         }
 
@@ -216,7 +216,8 @@ fn build_steps(
     for disk in drives.disks.iter().filter(|d| d.health == HealthStatus::Bad) {
         push(&mut steps, Tier::Critical, 1, StepKind::OpenDrive, strings::rec_failing_title(&disk.display_name()), strings::REC_FAILING_DETAIL, strings::REC_OPEN_DRIVE.into(), Some(disk.number), None, None);
     }
-    let first_unread = |tier: Tier| events.iter().find(|e| e.tier == tier && services.events.is_unread(e));
+    let read = services.events.read_view();
+    let first_unread = |tier: Tier| events.iter().find(|e| e.tier == tier && read.is_unread(e));
     if unread.critical > 0
         && let Some(critical) = first_unread(Tier::Critical)
     {
@@ -278,6 +279,8 @@ pub struct OverviewPage {
     history_loaded: Cell<bool>,
     startup_enabled: Cell<bool>,
     toast_setting: Cell<ToastSetting>,
+    /// The CHKDSK run the model knows of.
+    run_mark: Cell<(u64, bool)>,
     me: Weak<OverviewPage>,
 }
 
@@ -313,6 +316,7 @@ impl OverviewPage {
             history_loaded: Cell::new(false),
             startup_enabled: Cell::new(true),
             toast_setting: Cell::new(ToastSetting::Enabled),
+            run_mark: Cell::new((0, false)),
             me: me.clone(),
         });
         let hwnd = control::create_hidden(&page, parent);
@@ -715,8 +719,14 @@ impl Page for OverviewPage {
         self.toast_setting.set(if services.demo_mode { ToastSetting::Enabled } else { services.notifier.query_windows_setting() });
     }
 
-    fn refresh_data(&self, _reasons: u32) {
+    fn refresh_data(&self, reasons: u32) {
         let services = &self.base.services;
+        // Of a CHKDSK run only its start and its end show here, not its progress.
+        let run = services.chkdsk.run_mark();
+        let run_changed = self.run_mark.replace(run) != run;
+        if reasons & (reason::EVENTS | reason::DRIVES | reason::MONITOR | reason::SNOOZE | reason::SETTINGS) == 0 && !run_changed {
+            return;
+        }
         if !services.monitor.is_loading() {
             self.history_loaded.set(true);
         }

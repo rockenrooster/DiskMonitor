@@ -215,7 +215,7 @@ impl EventDrawer {
     }
 
     pub fn show(&self, group: Rc<EventGroup>, drives: std::sync::Arc<DriveSnapshot>) {
-        let same = self.group.borrow().as_ref().is_some_and(|g| g.group_id == group.group_id);
+        let same = self.group.borrow().as_ref().is_some_and(|g| g.group_id() == group.group_id());
         let item = group.latest().clone();
         let count = group.count();
         let first = group.first_utc();

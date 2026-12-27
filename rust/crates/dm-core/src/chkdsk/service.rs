@@ -135,6 +135,13 @@ impl ChkdskService {
         self.lock().running_mode
     }
 
+    /// Which run it is and whether it is going. Differs once a run starts or ends, and stays the same
+    /// while it only makes progress.
+    pub fn run_mark(&self) -> (u64, bool) {
+        let run = self.lock();
+        (run.id, run.running_volume.is_some())
+    }
+
     /// The volume a repair is changing right now: neither it nor the PC should be stopped.
     pub fn repairing_volume(&self) -> Option<String> {
         let run = self.lock();
@@ -649,6 +656,23 @@ mod tests {
         // Another run, even one with as many lines, replaces everything.
         service.load_preview("D: /scan", &["other"], None, None, "", None, None);
         assert_eq!(service.output_after(mark).1, true);
+    }
+
+    #[test]
+    fn progress_is_no_other_run() {
+        let service = service();
+        let idle = service.run_mark();
+        service.load_preview("C: /scan", &[], Some(1), None, "", None, None);
+        let running = service.run_mark();
+        assert_ne!(idle, running);
+        service.add_line("Stage 1");
+        service.on_progress("Progress: 100 of 200 done; Stage: 50%; Total: 10%; ETA:   0:00:10 ..");
+        assert_eq!(service.run_mark(), running);
+        service.lock().running_volume = None;
+        assert_ne!(service.run_mark(), running, "it ended");
+        // The next volume of a run over all of them can start before anyone looked.
+        service.load_preview("D: /scan", &[], None, None, "", None, None);
+        assert_ne!(service.run_mark(), running);
     }
 
     #[test]
