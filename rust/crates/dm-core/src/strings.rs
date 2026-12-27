@@ -263,8 +263,13 @@ pub fn toast_missed_part(n: i64, tier: Tier) -> String {
 pub fn toast_latest(title: &str, device: &str) -> String {
     if device.is_empty() { format!("Latest: {title}") } else { format!("Latest: {title} · {device}") }
 }
-pub fn toast_scan_title(volume: &str, clean: bool) -> String {
-    if clean { format!("Scan of {volume} found no problems") } else { format!("Scan of {volume} needs your attention") }
+/// The title for a finished scan or repair; `good` means that nothing is left to do.
+pub fn toast_scan_title(volume: &str, repair: bool, good: bool) -> String {
+    match (repair, good) {
+        (false, true) => format!("Scan of {volume} found no problems"),
+        (true, true) => scan_finished_toast(volume, repair),
+        (_, false) => format!("{} needs your attention", finished_heading(volume, repair)),
+    }
 }
 pub fn toast_scan_wanted_title(volume: &str) -> String {
     format!("Scan {volume} for file system errors?")
@@ -416,8 +421,8 @@ pub fn shutdown_blocked(volume: &str) -> String {
 }
 
 // Results of a CHKDSK run (subplan 07, result info bars). Volumes include the colon, as in "C:".
-pub fn scan_finished_toast(volume: &str) -> String {
-    format!("Scan of {volume} finished")
+pub fn scan_finished_toast(volume: &str, repair: bool) -> String {
+    format!("{} finished", finished_heading(volume, repair))
 }
 pub fn result_clean(volume: &str) -> String {
     format!("{volume} no problems found.")
@@ -434,8 +439,8 @@ pub fn result_scheduled(volume: &str) -> String {
 pub fn result_cancelled(volume: &str) -> String {
     format!("{volume} the scan was stopped. Nothing was changed.")
 }
-pub fn result_failed(volume: &str, reason: &str) -> String {
-    format!("{volume} the scan could not run. {reason}")
+pub fn result_failed(volume: &str, reason: &str, repair: bool) -> String {
+    if repair { format!("{volume} {reason}") } else { format!("{volume} the scan could not run. {reason}") }
 }
 
 /// Time of day for a snooze end: the time, with the weekday when it is not today.

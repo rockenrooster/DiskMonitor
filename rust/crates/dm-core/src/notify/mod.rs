@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::chkdsk::service::ChkdskResult;
 use crate::events::{DiskEvent, Tier};
 use crate::format;
 use crate::settings::{SharedSettings, TierOptions};
@@ -291,23 +292,12 @@ impl NotificationService {
         });
     }
 
-    pub fn notify_scan_result(&self, volume: &str, clean: bool, summary: &str) {
+    pub fn notify_scan_result(&self, result: &ChkdskResult) {
         if self.is_snoozed() {
             return;
         }
         let high_sound = self.settings.read().map_or(true, |s| s.high.sound);
-        self.show(ToastRequest {
-            title: strings::toast_scan_title(volume, clean),
-            line1: summary.to_string(),
-            attribution: strings::ATTRIBUTION_CHECK_DISK.into(),
-            launch_uri: links::for_page("CheckDisk"),
-            actions: vec![ToastAction::open(strings::ACTION_OPEN_CHECK_DISK, links::for_page("CheckDisk"))],
-            silent: clean || !high_sound,
-            tag: Some(format!("scan-{}", volume.trim_end_matches(':'))),
-            group: "scans".into(),
-            tier: if clean { None } else { Some(Tier::High) },
-            ..Default::default()
-        });
+        self.show(scan_result_toast(result, high_sound));
     }
 
     /// Offers a scan when one is wanted but cannot run without an administrator prompt.
@@ -561,10 +551,53 @@ fn escape(text: &str) -> String {
 /// Seconds in a duration of hours, for callers of `suppress_rule` and `snooze`.
 pub const SECONDS_PER_HOUR: f64 = (TICKS_PER_HOUR / TICKS_PER_SECOND) as f64;
 
+/// The notification for a finished scan or repair. It asks for attention only when something is left to do.
+fn scan_result_toast(result: &ChkdskResult, high_sound: bool) -> ToastRequest {
+    let good = result.outcome.is_good();
+    ToastRequest {
+        title: strings::toast_scan_title(&result.volume, !result.mode.is_read_only(), good),
+        line1: result.summary.clone(),
+        attribution: strings::ATTRIBUTION_CHECK_DISK.into(),
+        launch_uri: links::for_page("CheckDisk"),
+        actions: vec![ToastAction::open(strings::ACTION_OPEN_CHECK_DISK, links::for_page("CheckDisk"))],
+        silent: good || !high_sound,
+        tag: Some(format!("scan-{}", result.volume.trim_end_matches(':'))),
+        group: "scans".into(),
+        tier: if good { None } else { Some(Tier::High) },
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chkdsk::{ChkdskMode, ChkdskOutcome};
     use crate::events::ErrorKind;
+
+    #[test]
+    fn a_repair_that_worked_asks_for_no_attention() {
+        use ChkdskOutcome::*;
+        let quiet = |title: &str| (title.to_string(), None, true);
+        let attention = |title: &str| (title.to_string(), Some(Tier::High), false);
+        let toast = |mode, outcome| {
+            let toast = scan_result_toast(&ChkdskResult { volume: "D:".into(), mode, outcome, ..Default::default() }, true);
+            (toast.title, toast.tier, toast.silent)
+        };
+        assert_eq!(toast(ChkdskMode::Scan, Clean), quiet("Scan of D: found no problems"));
+        for outcome in [Problems, Failed] {
+            assert_eq!(toast(ChkdskMode::Scan, outcome), attention("Scan of D: needs your attention"));
+        }
+        for mode in [ChkdskMode::SpotFix, ChkdskMode::Fix, ChkdskMode::FixAndRecover] {
+            for outcome in [Clean, Fixed] {
+                assert_eq!(toast(mode, outcome), quiet("Repair of D: finished"));
+            }
+            for outcome in [Scheduled, Failed] {
+                assert_eq!(toast(mode, outcome), attention("Repair of D: needs your attention"));
+            }
+        }
+        assert_eq!(strings::scan_finished_toast("D:", false), "Scan of D: finished");
+        assert_eq!(strings::result_failed("D:", strings::SUMMARY_REPAIR_FAILED, true), "D: CHKDSK could not finish the repair. Review the output.");
+    }
 
     #[test]
     fn quiet_hours_cross_midnight() {

@@ -65,6 +65,8 @@ pub struct CheckDiskPage {
     records: RefCell<Vec<(String, ScanRecord)>>,
     selected: RefCell<Option<String>>,
     offer_volume: RefCell<Option<String>>,
+    /// What a link asked for before the drives were read for the first time.
+    asked_early: RefCell<Option<(String, Option<ScanOfferReason>)>>,
     hint: Cell<&'static str>,
     registered: Cell<bool>,
     focus_offer: Cell<bool>,
@@ -99,6 +101,7 @@ impl CheckDiskPage {
                 records: RefCell::new(Vec::new()),
                 selected: RefCell::new(None),
                 offer_volume: RefCell::new(None),
+                asked_early: RefCell::new(None),
                 hint: Cell::new(strings::HINT_PROMPT),
                 registered: Cell::new(false),
                 focus_offer: Cell::new(false),
@@ -194,8 +197,14 @@ impl CheckDiskPage {
         let Some(volume) = runner::normalize_volume(Some(letter)) else {
             return;
         };
+        let drives = self.services().drives.current();
+        if drives.taken_utc.is_min() {
+            // The link started the app. The first reading of the drives tells whether the volume can be scanned.
+            *self.asked_early.borrow_mut() = Some((volume, reason));
+            return;
+        }
         *self.selected.borrow_mut() = Some(volume.clone());
-        let can_scan = self.services().drives.current().find_volume(Some(&volume)).is_some_and(|v| v.supports_chkdsk());
+        let can_scan = drives.find_volume(Some(&volume)).is_some_and(|v| v.supports_chkdsk());
         if reason.is_some() && !can_scan {
             self.hide_offer(); // an earlier one for another volume would read as the answer to this one
         } else if let Some(reason) = reason {
@@ -579,6 +588,12 @@ impl Page for CheckDiskPage {
 
     fn refresh_data(&self, reasons: u32) {
         let services = self.services().clone();
+        if !services.drives.current().taken_utc.is_min()
+            && let Some((volume, reason)) = self.asked_early.take()
+        {
+            self.select_volume(&volume, reason); // and refreshes everything
+            return;
+        }
         let run = services.chkdsk.run_mark();
         if self.run_mark.replace(run) == run && reasons == reason::CHKDSK {
             // The same run, a little further.

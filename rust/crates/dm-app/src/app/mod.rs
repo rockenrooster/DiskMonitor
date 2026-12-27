@@ -409,7 +409,9 @@ impl TrayApp {
             LinkTarget::Page(page) => self.show_main_window(move |w| w.show_page(page)),
             LinkTarget::Event(key) => self.show_main_window(move |w| w.show_event(&key)),
             LinkTarget::ScanOffer(volume) => {
-                if self.services.drives.current().find_volume(Some(&volume)).is_some() {
+                let drives = self.services.drives.current();
+                // When the link starts the app, the drives are not read yet: Check Disk waits for them.
+                if drives.taken_utc.is_min() || drives.find_volume(Some(&volume)).is_some() {
                     let reason = ScanOfferReason { reported_utc: self.latest_scan_reason(&volume) };
                     self.show_main_window(move |w| w.show_check_disk(Some(&volume), Some(reason)));
                 } else {

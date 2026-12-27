@@ -343,7 +343,7 @@ impl MainWindow {
             ChkdskOutcome::Scheduled => (Level::Low, strings::result_scheduled(&result.volume)),
             ChkdskOutcome::Cancelled => (Level::Medium, strings::result_cancelled(&result.volume)),
             ChkdskOutcome::Declined => (Level::Medium, strings::ERROR_DECLINED.to_string()),
-            _ => (Level::Critical, strings::result_failed(&result.volume, result.error.as_deref().unwrap_or(&result.summary))),
+            _ => (Level::Critical, strings::result_failed(&result.volume, result.error.as_deref().unwrap_or(&result.summary), !result.mode.is_read_only())),
         }
     }
 
@@ -351,7 +351,8 @@ impl MainWindow {
     pub fn on_watched_scan_finished(&self, result: &ChkdskResult) {
         if win::contains_focus(self.hwnd()) {
             let (level, text) = Self::check_disk_result_text(result);
-            self.show_toast(InAppToast::new(Some(level), &strings::scan_finished_toast(&result.volume), Some(&text)));
+            let title = strings::scan_finished_toast(&result.volume, !result.mode.is_read_only());
+            self.show_toast(InAppToast::new(Some(level), &title, Some(&text)));
         }
     }
 

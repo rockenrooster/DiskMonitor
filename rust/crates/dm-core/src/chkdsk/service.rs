@@ -21,7 +21,7 @@ use crate::{elevation, errlog, paths, strings};
 const MAX_OUTPUT_LINES: usize = 4000;
 const HELPER_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct ChkdskResult {
     pub volume: String,
     pub mode: ChkdskMode,
@@ -319,7 +319,7 @@ impl ChkdskService {
                 time_utc: time::now(),
                 mode: mode.name().into(),
                 exit_code,
-                clean: clean || outcome == ChkdskOutcome::Fixed,
+                clean: outcome.is_good(),
                 automatic,
                 summary,
                 outcome: outcome.name().into(),

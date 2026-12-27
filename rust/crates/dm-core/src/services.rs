@@ -127,7 +127,7 @@ impl AppServices {
                         }
                     }));
                 } else if !result.clean || !result.automatic || settings.read().is_ok_and(|s| s.notify_clean_scan) {
-                    notifier.notify_scan_result(&result.volume, result.clean, &result.summary);
+                    notifier.notify_scan_result(result);
                 }
             });
         }

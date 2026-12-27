@@ -101,6 +101,11 @@ pub enum ChkdskOutcome {
 }
 
 impl ChkdskOutcome {
+    /// Nothing is left to do: no problems, or all of them fixed.
+    pub fn is_good(self) -> bool {
+        matches!(self, ChkdskOutcome::Clean | ChkdskOutcome::Fixed)
+    }
+
     pub const ALL: [ChkdskOutcome; 7] = [
         ChkdskOutcome::Clean,
         ChkdskOutcome::Problems,
