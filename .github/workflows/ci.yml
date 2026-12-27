@@ -6,6 +6,24 @@ on:
 permissions:
   contents: read
 jobs:
+  # Every cargo command runs inside rust/: Cargo reads .cargo/config.toml (the static C runtime) and
+  # rust-toolchain.toml from the current directory.
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        shell: pwsh
+        working-directory: rust
+        run: |
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern 'channel = "([^"]+)"').Matches[0].Groups[1].Value
+          rustup toolchain install $channel --profile minimal --target x86_64-pc-windows-msvc
+
+      - name: Test
+        working-directory: rust
+        run: cargo test --locked
+
   build:
     runs-on: windows-latest
     steps:
@@ -18,15 +36,27 @@ jobs:
           $channel = (Select-String -Path rust-toolchain.toml -Pattern 'channel = "([^"]+)"').Matches[0].Groups[1].Value
           rustup toolchain install $channel --profile minimal --target x86_64-pc-windows-msvc
 
-      # Every cargo command runs inside rust/: Cargo reads .cargo/config.toml (the static C runtime)
-      # and rust-toolchain.toml from the current directory.
-      - name: Test
-        working-directory: rust
-        run: cargo test --locked -p dm-core
-
+      # What the later steps need from outside is fetched meanwhile: the installer compiler and the two
+      # releases that this build has to update.
       - name: Build
+        shell: pwsh
         working-directory: rust
-        run: cargo build --release --locked -p dm-app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $fetching = @(
+            Start-ThreadJob { choco install innosetup --no-progress -y; if ($LASTEXITCODE -ne 0) { throw "Installing Inno Setup failed ($LASTEXITCODE)" } }
+            foreach ($tag in "v2.0.0.4", "v2.1.0.0") {
+              Start-ThreadJob -ArgumentList $tag {
+                param($tag)
+                gh release download $tag --repo rockenrooster/DiskMonitor --pattern DiskMonitor-Setup.exe --dir (Join-Path $env:RUNNER_TEMP $tag)
+                if ($LASTEXITCODE -ne 0) { throw "Downloading $tag failed ($LASTEXITCODE)" }
+              }
+            }
+          )
+          cargo build --release --locked -p dm-app
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+          $fetching | Receive-Job -Wait -AutoRemoveJob
 
       - name: No dynamic C runtime
         shell: pwsh
@@ -50,16 +80,20 @@ jobs:
       - name: Screens render
         shell: pwsh
         run: |
+          # Every page and state in every theme, in four parts at the same time.
           $out = Join-Path $env:RUNNER_TEMP "screens"
-          $p = Start-Process "rust\target\release\DiskMonitor.exe" -ArgumentList @("--render-screens", "`"$out`"", "--only", "overview") -Wait -PassThru -NoNewWindow
+          $parts = 1..4 | ForEach-Object { Start-Process "rust\target\release\DiskMonitor.exe" -ArgumentList @("--render-screens", "`"$out`"", "--shard", "$_/4") -PassThru -NoNewWindow }
+          foreach ($part in $parts) {
+            $part.WaitForExit()
+            if ($part.ExitCode -ne 0) { throw "Rendering failed (exit code $($part.ExitCode))" }
+          }
           $count = @(Get-ChildItem $out -Filter *.png).Count
-          if ($p.ExitCode -ne 0 -or $count -lt 12) { throw "Rendering failed (exit code $($p.ExitCode), $count images)" }
+          if ($count -lt 198) { throw "Only $count screens were rendered, not 198" }
           "Rendered $count images"
 
       - name: Installer compiles
         shell: pwsh
         run: |
-          choco install innosetup --no-progress -y | Out-Null
           $publish = Join-Path $env:RUNNER_TEMP "publish"
           New-Item -ItemType Directory -Path $publish -Force | Out-Null
           Copy-Item "rust\target\release\DiskMonitor.exe" $publish
@@ -79,38 +113,16 @@ jobs:
       - name: Upgrade from the C# release
         shell: pwsh
         timeout-minutes: 15
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $old = Join-Path $env:RUNNER_TEMP "old"
-          gh release download v2.0.0.4 --repo rockenrooster/DiskMonitor --pattern DiskMonitor-Setup.exe --dir $old
-          $data = Join-Path $env:LOCALAPPDATA "DiskMonitor"
-          New-Item -ItemType Directory -Path $data -Force | Out-Null
-          # Start-Process -Wait would also wait for the app each installer starts; wait for the installer only.
-          function Invoke-Installer([string]$Path, [string[]]$Arguments) {
-            $process = Start-Process $Path -ArgumentList $Arguments -PassThru
-            $process.WaitForExit()
-            $process.ExitCode
-          }
+          . .github\scripts\installed-app.ps1
+          $version = (Get-Content rust\VERSION -Raw).Trim()
           # Non-default values the upgrade must keep.
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
           Set-Content (Join-Path $data "settings.json") -Value '{"Theme":"Dark","HistoryDays":90,"CloseToTray":false}' -Encoding utf8NoBOM
 
-          $exe = Join-Path $env:ProgramFiles "DiskMonitor\DiskMonitor.exe"
-          $code = Invoke-Installer (Join-Path $old "DiskMonitor-Setup.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
-          if ($code -ne 0) { throw "The C# installer failed ($code)" }
-          $before = (Get-Item $exe).VersionInfo.FileVersion
-          "Installed C# build: $before"
-          if ($before -ne "2.0.0.4") { throw "Expected the C# 2.0.0.4 build, found $before" }
-          Start-Sleep -Seconds 5
-
-          # The C# updater runs the new installer with these arguments.
-          $new = Join-Path $env:RUNNER_TEMP "installer\DiskMonitor-Setup.exe"
-          $code = Invoke-Installer $new @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS")
-          if ($code -ne 0) { throw "The Rust installer failed ($code)" }
-          $version = (Get-Content rust\VERSION -Raw).Trim()
-          $after = (Get-Item $exe).VersionInfo.FileVersion
-          "Installed after the upgrade: $after"
-          if ($after -ne $version) { throw "Expected $version after the upgrade, found $after" }
+          Install-App (Join-Path $env:RUNNER_TEMP "v2.0.0.4\DiskMonitor-Setup.exe") "2.0.0.4" $silent
+          Wait-App
+          Install-App (Join-Path $env:RUNNER_TEMP "installer\DiskMonitor-Setup.exe") $version $updater
           if ((Get-FileHash $exe).Hash -ne (Get-FileHash "rust\target\release\DiskMonitor.exe").Hash) { throw "The installed executable is not this build" }
 
           $settings = Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json
@@ -123,47 +135,30 @@ jobs:
           if (-not (Select-String -Path $report -Pattern "Disk Monitor self-check" -Quiet)) { throw "The installed executable did not start" }
 
           # The running app exits on --exit (the uninstaller asks it the same way first).
-          function Show-State {
-            Get-CimInstance Win32_Process -Filter "Name = 'DiskMonitor.exe'" | ForEach-Object { "running: $($_.ProcessId) $($_.CommandLine)" }
-            $log = Join-Path $data "logs\diskmonitor.log"
-            if (Test-Path $log) { "--- diskmonitor.log"; Get-Content $log -Tail 40 }
-          }
+          Wait-App
           Show-State
           $watch = [System.Diagnostics.Stopwatch]::StartNew()
           & $exe --exit
           while ((Get-Process DiskMonitor -ErrorAction SilentlyContinue) -and $watch.ElapsedMilliseconds -lt 20000) { Start-Sleep -Milliseconds 100 }
           if (Get-Process DiskMonitor -ErrorAction SilentlyContinue) { Show-State; throw "The app did not exit within 20 s of --exit" }
           "The app exited $($watch.ElapsedMilliseconds) ms after --exit"
-          Start-Process $exe | Out-Null
-          Start-Sleep -Seconds 5
 
-          # Uninstall removes the program and what it registered.
-          $uninstallLog = Join-Path $env:RUNNER_TEMP "uninstall.log"
-          $code = Invoke-Installer (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$uninstallLog`"")
-          # The uninstaller hands over to a copy of itself in the temporary folder and returns at once.
-          $deadline = (Get-Date).AddSeconds(60)
-          while ((Test-Path $exe) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 1 }
-          if (Test-Path $uninstallLog) { "--- uninstall.log"; Get-Content $uninstallLog }
-          if (Test-Path $exe) { Show-State; Get-Process | Where-Object { $_.Name -like "_iu*" -or $_.Name -like "unins*" } | ForEach-Object { "uninstaller still running: $($_.Name) $($_.Id)" }; throw "Uninstall left DiskMonitor.exe behind" }
-          $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name DiskMonitor -ErrorAction SilentlyContinue
-          if ($run) { throw "Uninstall left the Run value behind" }
-          "Upgrade and uninstall verified"
+          # Uninstall ends the app, and removes the program and what it registered.
+          Start-Process $exe | Out-Null
+          Wait-App
+          Uninstall-App
 
       # Starting with Windows is chosen at the first installation. An update, which installs silently,
       # must not turn it back on for a user who has turned it off since.
       - name: Update from v2.1.0.0, then a first installation
         shell: pwsh
         timeout-minutes: 10
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           . .github\scripts\installed-app.ps1
           $version = (Get-Content rust\VERSION -Raw).Trim()
           $new = Join-Path $env:RUNNER_TEMP "installer\DiskMonitor-Setup.exe"
-          $released = Join-Path $env:RUNNER_TEMP "v2.1.0.0"
-          gh release download v2.1.0.0 --repo rockenrooster/DiskMonitor --pattern DiskMonitor-Setup.exe --dir $released
 
-          Install-App (Join-Path $released "DiskMonitor-Setup.exe") "2.1.0.0" $silent
+          Install-App (Join-Path $env:RUNNER_TEMP "v2.1.0.0\DiskMonitor-Setup.exe") "2.1.0.0" $silent
           Wait-App
           if (-not (Get-RunValue)) { throw "The first installation did not turn on starting with Windows" }
           Start-Process $exe -ArgumentList "--unregister-startup" -Wait

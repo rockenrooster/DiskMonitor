@@ -93,21 +93,26 @@ fn low_override(services: &Arc<AppServices>) {
 
 struct Screen {
     name: String,
-    render: Box<dyn Fn(u32) -> Bitmap>,
+    /// Renders the screen at a DPI, and hands over the image of each theme.
+    render: Box<dyn Fn(u32, &mut Keep)>,
 }
+
+type Keep<'a> = dyn FnMut(&'static str, Bitmap) + 'a;
+
+const THEMES: [(&str, fn() -> Tokens); 3] = [("dark", Tokens::dark), ("light", Tokens::light), ("contrast", high_contrast_sample)];
 
 fn screens() -> Vec<Screen> {
     let mut list = vec![Screen { name: "popup-menu".into(), render: Box::new(popup_menu) }];
     for page in page_screens() {
         let PageScreen { name, page, size, setup, prepare } = page;
-        list.push(Screen { name: name.into(), render: Box::new(move |dpi| render_window(page, size, dpi, setup, false, prepare)) });
+        list.push(Screen { name: name.into(), render: Box::new(move |dpi, keep| render_window(page, size, dpi, setup, false, prepare, keep)) });
         if matches!(name, "overview" | "drives" | "settings") {
-            list.push(Screen { name: format!("{name}-full"), render: Box::new(move |dpi| render_window(page, size, dpi, setup, true, prepare)) });
+            list.push(Screen { name: format!("{name}-full"), render: Box::new(move |dpi, keep| render_window(page, size, dpi, setup, true, prepare, keep)) });
         }
     }
     for page in crate::shell::PAGE_ORDER.iter().chain(["Settings"].iter()) {
         let page: &'static str = page;
-        list.push(Screen { name: format!("minimum-{}", page.to_ascii_lowercase()), render: Box::new(move |dpi| render_window(page, (960, 600), dpi, None, false, None)) });
+        list.push(Screen { name: format!("minimum-{}", page.to_ascii_lowercase()), render: Box::new(move |dpi, keep| render_window(page, (960, 600), dpi, None, false, None, keep)) });
     }
     list
 }
@@ -119,6 +124,11 @@ pub fn run(args: &[String]) -> i32 {
     unsafe { std::env::set_var(dm_core::paths::DATA_DIR_VARIABLE, &data_dir) };
     let output = std::path::absolute(cli::value(args, SWITCH).unwrap_or("screens")).unwrap_or_else(|_| PathBuf::from("screens"));
     let only = cli::value(args, "--only").map(str::to_ascii_lowercase);
+    let shard = match cli::value(args, "--shard").map(parse_shard) {
+        Some(None) => return 1,
+        Some(Some(shard)) => Some(shard),
+        None => None,
+    };
     if std::fs::create_dir_all(&output).is_err() {
         return 1;
     }
@@ -128,29 +138,38 @@ pub fn run(args: &[String]) -> i32 {
     time::pin(Some(demo_now()));
     let started = std::time::Instant::now();
     let mut renders: Vec<(String, &str, u32, String)> = Vec::new();
+    let mut position = 0;
     let screens = screens();
-    for (theme_name, tokens) in [("dark", Tokens::dark as fn() -> Tokens), ("light", Tokens::light), ("contrast", high_contrast_sample)] {
-        theme::set(tokens());
+    for screen in screens.iter().filter(|screen| only.as_ref().is_none_or(|only| screen.name.starts_with(only.as_str()))) {
         for scale in [100u32, 150] {
+            position += 1;
+            if shard.is_some_and(|(part, of)| (position - 1) % of != part - 1) {
+                continue;
+            }
             let dpi = 96 * scale / 100;
             theme::set_dpi_override(Some(dpi));
-            for screen in &screens {
-                if only.as_ref().is_some_and(|o| !screen.name.starts_with(o.as_str())) {
-                    continue;
-                }
+            (screen.render)(dpi, &mut |theme_name, bitmap| {
                 let file = format!("{}-{theme_name}-{scale}.png", screen.name);
-                let bitmap = (screen.render)(dpi);
                 bitmap.save_png(&output.join(&file));
                 renders.push((screen.name.clone(), theme_name, scale, file));
-            }
+            });
         }
     }
-    write_index(&output, &renders);
+    if shard.is_none() {
+        write_index(&output, &renders);
+    }
     println!("Rendered {} images to {} in {:.1} s", renders.len(), output.display(), started.elapsed().as_secs_f64());
     theme::set_dpi_override(None);
     time::pin(None);
     let _ = std::fs::remove_dir_all(&data_dir);
     0
+}
+
+/// "2/8": the second of eight parts of the list, each with every eighth screen, for as many processes.
+fn parse_shard(text: &str) -> Option<(usize, usize)> {
+    let (part, of) = text.split_once('/')?;
+    let (part, of) = (part.parse().ok()?, of.parse().ok()?);
+    (1..=of).contains(&part).then_some((part, of))
 }
 
 /// A fixed contrast theme (Windows "Night sky" colours) so renders do not depend on the machine.
@@ -203,7 +222,14 @@ fn high_contrast_sample() -> Tokens {
 
 /// The Events context menu exactly as its layered window shows it (the composed per-pixel-alpha
 /// image), over the page background.
-fn popup_menu(dpi: u32) -> Bitmap {
+fn popup_menu(dpi: u32, keep: &mut Keep) {
+    for (name, tokens) in THEMES {
+        theme::set(tokens());
+        keep(name, popup_menu_image(dpi));
+    }
+}
+
+fn popup_menu_image(dpi: u32) -> Bitmap {
     let size = theme::s(dpi, 420);
     let canvas = Bitmap::new(size, size, PIXEL_FORMAT_32BPP_ARGB);
     {
@@ -239,8 +265,10 @@ fn pump() {
     }
 }
 
-/// Renders the main window off-screen with demo data, on a page, at a logical size.
-fn render_window(page: &str, logical: (i32, i32), dpi: u32, setup: Option<Setup>, full_height: bool, prepare: Option<Prepare>) -> Bitmap {
+/// Renders the main window off-screen with demo data, on a page, at a logical size. It is created once and
+/// goes through the themes as it does when the user changes them: creating it takes the most time.
+fn render_window(page: &str, logical: (i32, i32), dpi: u32, setup: Option<Setup>, full_height: bool, prepare: Option<Prepare>, keep: &mut Keep) {
+    theme::set(THEMES[0].1());
     let services = AppServices::new(Arc::new(|job| job()), true);
     demo::populate(&services, 20_261_116);
     if let Some(prepare) = prepare {
@@ -262,12 +290,18 @@ fn render_window(page: &str, logical: (i32, i32), dpi: u32, setup: Option<Setup>
         pump();
     }
     let root = window.root();
-    crate::kit::control::KitControl::on_layout(root.as_ref());
-    let bitmap = capture_tree(root.hwnd());
+    for (index, (name, tokens)) in THEMES.into_iter().enumerate() {
+        if index > 0 {
+            theme::set(tokens());
+            window.on_theme_changed();
+            pump();
+        }
+        crate::kit::control::KitControl::on_layout(root.as_ref());
+        keep(name, capture_tree(root.hwnd()));
+    }
     win::destroy(window.hwnd());
     pump();
     services.shutdown();
-    bitmap
 }
 
 /// Captures a window and its children in z-order: each window paints its own client area, then
@@ -349,4 +383,17 @@ fn write_index(output: &Path, renders: &[(String, &str, u32, String)]) {
         html.push_str(&format!("<figure><figcaption>{theme_name} · {scale} %</figcaption><img src=\"{file}\"></figure>"));
     }
     let _ = std::fs::write(output.join("index.html"), html);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shards_are_parts_of_a_whole() {
+        assert_eq!((parse_shard("1/1"), parse_shard("8/8")), (Some((1, 1)), Some((8, 8))));
+        for bad in ["", "3", "0/4", "5/4", "1/0", "a/4", "1/4/2", "-1/4"] {
+            assert_eq!(parse_shard(bad), None, "{bad}");
+        }
+    }
 }
