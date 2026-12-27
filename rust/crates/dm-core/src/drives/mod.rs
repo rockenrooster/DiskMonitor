@@ -117,6 +117,15 @@ impl VolumeInfo {
     }
 }
 
+/// A volume without a drive letter: a recovery or EFI partition, a member of a drive pool. Only event
+/// messages mention these, by their device names.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct HiddenVolume {
+    pub guid_path: String,
+    pub nt_device: String,
+    pub disk_numbers: Vec<i32>,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct PhysicalDisk {
     pub number: i32,
@@ -126,6 +135,8 @@ pub struct PhysicalDisk {
     pub bus: BusType,
     /// True for card readers and flash drives, whose media can be pulled out of the device.
     pub removable_media: bool,
+    /// Kernel name of the controller port it hangs on, for example \Device\RaidPort3; empty when unknown.
+    pub port_device: String,
     pub size_bytes: i64,
     pub media: MediaKind,
     /// The drive was spun down, so health was not refreshed (reading it would wake the drive).
@@ -183,6 +194,7 @@ pub struct DriveSnapshot {
     pub taken_utc: UtcTime,
     pub disks: Vec<PhysicalDisk>,
     pub volumes: Vec<VolumeInfo>,
+    pub hidden_volumes: Vec<HiddenVolume>,
 }
 
 impl DriveSnapshot {

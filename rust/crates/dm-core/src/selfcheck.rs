@@ -71,7 +71,7 @@ pub fn run(args: &[String]) -> i32 {
         };
         let _ = writeln!(
             out,
-            "       Disk {}: {} | {} {} | {} | sn {serial} | fw {} | health {:?}{} | temp {} C | life {}% | poh {} | realloc {} pend {} unc {} crc {} media {} | smart attrs {} | predict {} | removable {} | volumes [{}]",
+            "       Disk {}: {} | {} {} | {} | sn {serial} | fw {} | health {:?}{} | temp {} C | life {}% | poh {} | realloc {} pend {} unc {} crc {} media {} | smart attrs {} | predict {} | removable {} | volumes [{}] | port {}",
             disk.number,
             disk.display_name(),
             disk.bus_label(),
@@ -91,7 +91,8 @@ pub fn run(args: &[String]) -> i32 {
             disk.attributes.len(),
             text(disk.predict_failure.map(|v| if v { "True".into() } else { "False".into() })),
             if disk.removable_media { "True" } else { "False" },
-            disk.volume_letters()
+            disk.volume_letters(),
+            if disk.port_device.is_empty() { "-" } else { &disk.port_device }
         );
         for note in &disk.health_notes {
             let _ = writeln!(out, "         note: {note}");
@@ -113,6 +114,11 @@ pub fn run(args: &[String]) -> i32 {
             if volume.removable { "True" } else { "False" },
             if volume.foreign_driver { "True" } else { "False" }
         );
+    }
+
+    for volume in &drives.hidden_volumes {
+        let disks = volume.disk_numbers.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let _ = writeln!(out, "       (no letter) {} | disks [{disks}] | {}", volume.guid_path, volume.nt_device);
     }
 
     let snapshot = Arc::new(drives);

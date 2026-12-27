@@ -202,6 +202,7 @@ pub fn drives(temperature_warning_c: i32, now: UtcTime) -> DriveSnapshot {
         taken_utc: now.add_ticks(-minutes(12)),
         disks: [samsung, wd, crucial, seagate].into_iter().map(|disk| scanner::evaluate(disk, temperature_warning_c)).collect(),
         volumes: vec![c, d, e, f],
+        hidden_volumes: Vec::new(),
     }
 }
 
@@ -325,7 +326,7 @@ pub fn populate(services: &AppServices, seed: i32) {
     events.push(item);
 
     let old: Vec<DiskEvent> = events.iter().filter(|e| now.0 - e.time_utc.0 > 2 * TICKS_PER_DAY).cloned().collect();
-    services.events.replace_log_events(events, UtcTime::MIN);
+    services.events.replace_log_events(events, UtcTime::MIN, &services.events.snapshot());
     services.events.mark_read(old.iter());
     services.state.update(|s| {
         s.scans.insert(
@@ -499,7 +500,7 @@ pub fn many_events(services: &AppServices, count: usize, seed: i32) {
             ..Default::default()
         });
     }
-    services.events.replace_log_events(events, UtcTime::MIN);
+    services.events.replace_log_events(events, UtcTime::MIN, &services.events.snapshot());
 }
 
 /// Adds a ReFS volume and a drive pool, which the Check Disk table shows as inert.

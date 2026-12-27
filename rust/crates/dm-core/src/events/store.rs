@@ -74,6 +74,11 @@ pub struct EventStore {
     changed: Mutex<Vec<Callback>>,
 }
 
+/// The moment of an event, which is the last part of its key.
+fn time_in_key(key: &str) -> Option<UtcTime> {
+    key.rsplit('|').next()?.parse().ok().map(UtcTime)
+}
+
 fn newest_first(left: &DiskEvent, right: &DiskEvent) -> std::cmp::Ordering {
     right.time_utc.cmp(&left.time_utc).then_with(|| right.key.cmp(&left.key))
 }
@@ -121,10 +126,17 @@ impl EventStore {
     }
 
     /// Swaps in a fresh read of the Windows logs, keeping the alerts Disk Monitor raised itself.
-    pub fn replace_log_events(&self, log_events: Vec<DiskEvent>, oldest_kept_utc: UtcTime) {
+    /// `before` is the list as it was when that read began: what the logs delivered since then stays,
+    /// as the read may have missed it.
+    pub fn replace_log_events(&self, log_events: Vec<DiskEvent>, oldest_kept_utc: UtcTime, before: &[EventRef]) {
+        let before: HashSet<*const DiskEvent> = before.iter().map(Arc::as_ptr).collect();
+        let fresh: HashSet<&str> = log_events.iter().map(|e| e.key.as_str()).collect();
+        let stays = |e: &EventRef| {
+            if e.synthetic { e.time_utc >= oldest_kept_utc } else { !before.contains(&Arc::as_ptr(e)) && !fresh.contains(e.key.as_str()) }
+        };
         let read_keys = {
             let mut inner = self.lock();
-            let mut merged: Vec<EventRef> = inner.events.iter().filter(|e| e.synthetic && e.time_utc >= oldest_kept_utc).cloned().collect();
+            let mut merged: Vec<EventRef> = inner.events.iter().filter(|e| stays(e)).cloned().collect();
             inner.keys.clear();
             for kept in &merged {
                 inner.keys.insert(kept.key.clone());
@@ -140,8 +152,10 @@ impl EventStore {
             merged.sort_by(|a, b| newest_first(a, b));
             inner.events = merged;
             inner.snapshot = None;
+            // An event that is gone may come back, still read: its rule was muted, CHKDSK results were
+            // turned off. Only its age ends that.
             let Inner { keys, read_keys, .. } = &mut *inner;
-            read_keys.retain(|key| keys.contains(key));
+            read_keys.retain(|key| keys.contains(key) || time_in_key(key).is_some_and(|time| time >= oldest_kept_utc));
             read_keys.clone()
         };
         self.state.update(|s| {
@@ -271,8 +285,7 @@ mod tests {
         assert!(store.add(event("b", 30, Tier::Critical, false)));
         assert!(store.add(event("c", 20, Tier::Low, true)));
         assert!(!store.add(event("a", 10, Tier::High, false)));
-        let keys: Vec<String> = store.snapshot().iter().map(|e| e.key.clone()).collect();
-        assert_eq!(keys, ["b", "c", "a"]);
+        assert_eq!(keys(&store), ["b", "c", "a"]);
         let unread = store.unread();
         assert_eq!((unread.total(), unread.highest()), (3, Some(Tier::Critical)));
         let snapshot = store.snapshot();
@@ -283,9 +296,47 @@ mod tests {
         assert_eq!(store.unread().total(), 0);
         store.restore_read_state(saved);
         assert_eq!(store.unread().total(), 2);
-        // A reload keeps recent synthetic events and drops read keys of events that are gone.
-        store.replace_log_events(vec![event("d", 40, Tier::Medium, false)], UtcTime::MIN);
-        let keys: Vec<String> = store.snapshot().iter().map(|e| e.key.clone()).collect();
-        assert_eq!(keys, ["d", "c"]);
+        // A reload keeps recent synthetic events.
+        store.replace_log_events(vec![event("d", 40, Tier::Medium, false)], UtcTime::MIN, &store.snapshot());
+        assert_eq!(keys(&store), ["d", "c"]);
+    }
+
+    fn keys(store: &EventStore) -> Vec<String> {
+        store.snapshot().iter().map(|e| e.key.clone()).collect()
+    }
+
+    #[test]
+    fn what_arrives_during_a_reload_stays() {
+        let store = EventStore::new(Arc::new(StateStore::with_state(PersistedState::default(), false)));
+        store.add(event("muted since", 10, Tier::High, false));
+        store.add(event("still there", 20, Tier::High, false));
+        let before = store.snapshot();
+        // Windows can deliver a record well after the time it carries.
+        store.add(event("late", 5, Tier::Critical, false));
+        store.add(event("read too", 30, Tier::High, false));
+        store.replace_log_events(vec![event("still there", 20, Tier::High, false), event("read too", 30, Tier::Low, false)], UtcTime::MIN, &before);
+        assert_eq!(keys(&store), ["read too", "still there", "late"]);
+        assert_eq!(store.snapshot()[0].tier, Tier::Low, "the fresh read of the same record counts");
+    }
+
+    #[test]
+    fn events_that_come_back_are_still_read() {
+        let store = EventStore::new(Arc::new(StateStore::with_state(PersistedState::default(), false)));
+        let at = |seconds: i64| {
+            let time = UtcTime::from_parts(2026, 1, 1, 0, 0, 0).add_seconds(seconds as f64);
+            event(&format!("System|{seconds}|{}", time.ticks()), seconds, Tier::High, false)
+        };
+        let (old, muted, shown) = (at(100), at(200), at(300));
+        let reload = |events: &[&DiskEvent], oldest: &DiskEvent| store.replace_log_events(events.iter().map(|&e| e.clone()).collect(), oldest.time_utc, &store.snapshot());
+        reload(&[&old, &muted, &shown], &old);
+        store.mark_read([&old, &muted]);
+        assert_eq!(store.unread().total(), 1);
+        // The rule of two of them is muted, then no longer.
+        reload(&[&shown], &old);
+        reload(&[&old, &muted, &shown], &old);
+        assert_eq!(store.unread().total(), 1);
+        // One leaves the time that is kept: its mark goes, and only its.
+        reload(&[&shown], &muted);
+        assert_eq!(store.state.read(|s| s.read_keys.clone()), HashSet::from([muted.key.clone()]));
     }
 }

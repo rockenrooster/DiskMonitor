@@ -3,10 +3,10 @@
 
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{GENERIC_READ, HANDLE};
+use windows_sys::Win32::Foundation::{GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetVolumeNameForVolumeMountPointW,
-    OPEN_EXISTING, QueryDosDeviceW, SYNCHRONIZE,
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstVolumeW, FindNextVolumeW,
+    FindVolumeClose, GetVolumeNameForVolumeMountPointW, OPEN_EXISTING, QueryDosDeviceW, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Power::GetDevicePowerState;
@@ -18,6 +18,7 @@ const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
 const IOCTL_STORAGE_PREDICT_FAILURE: u32 = 0x002D_1100;
 const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+const IOCTL_SCSI_GET_ADDRESS: u32 = 0x0004_1018;
 const FSCTL_IS_VOLUME_DIRTY: u32 = 0x0009_0078;
 
 const STORAGE_DEVICE_PROPERTY: i32 = 0;
@@ -111,10 +112,39 @@ pub fn is_powered_on(device: &Handle) -> bool {
     unsafe { GetDevicePowerState(handle, &mut on) == 0 || on != 0 }
 }
 
-pub fn query_nt_device_name(letter: &str) -> String {
+/// The kernel name behind a DOS device name such as "C:", "Volume{...}" or "Scsi0:".
+pub fn query_nt_device_name(name: &str) -> String {
     let mut buffer = [0u16; 512];
-    let length = unsafe { QueryDosDeviceW(to_wide(letter).as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
+    let length = unsafe { QueryDosDeviceW(to_wide(name).as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) };
     if length == 0 { String::new() } else { from_wide_nul(&buffer) }
+}
+
+/// Kernel name of the controller port a disk hangs on, for example \Device\RaidPort3. Empty when
+/// the disk has none.
+pub fn query_port_device(device: &Handle) -> String {
+    let mut address = [0u8; 8]; // SCSI_ADDRESS: length, then the port, path, target and unit numbers
+    match ioctl(device, IOCTL_SCSI_GET_ADDRESS, None, &mut address) {
+        Some(8..) => query_nt_device_name(&format!("Scsi{}:", address[4])),
+        _ => String::new(),
+    }
+}
+
+/// GUID paths of all volumes, with and without a drive letter, for example \\?\Volume{...}\.
+pub fn list_volume_guid_paths() -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut buffer = [0u16; 64];
+    let search = unsafe { FindFirstVolumeW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if search == INVALID_HANDLE_VALUE {
+        return paths;
+    }
+    loop {
+        paths.push(from_wide_nul(&buffer));
+        if unsafe { FindNextVolumeW(search, buffer.as_mut_ptr(), buffer.len() as u32) } == 0 {
+            break;
+        }
+    }
+    unsafe { FindVolumeClose(search) };
+    paths
 }
 
 pub fn query_volume_guid_path(letter: &str) -> String {

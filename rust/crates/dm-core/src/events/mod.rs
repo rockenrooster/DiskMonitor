@@ -168,12 +168,13 @@ pub struct DiskEvent {
 impl DiskEvent {
     /// Events with the same group key are one recurring problem on one device.
     pub fn group_key(&self) -> String {
-        format!(
-            "{}|{}|{}",
-            self.rule_id,
-            self.disk_number.map(|n| n.to_string()).unwrap_or_default(),
-            self.volume.as_deref().unwrap_or("")
-        )
+        let disk = match self.disk_number {
+            Some(number) => number.to_string(),
+            // Perhaps only the controller is known: then the text names the disks on it.
+            None if self.volume.is_none() => self.device_text.clone(),
+            None => String::new(),
+        };
+        format!("{}|{disk}|{}", self.rule_id, self.volume.as_deref().unwrap_or(""))
     }
 
     pub fn time_local(&self) -> LocalTime {
@@ -184,6 +185,17 @@ impl DiskEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_is_one_problem_on_one_device() {
+        let event = |disk_number: Option<i32>, volume: Option<&str>, device_text: &str| {
+            DiskEvent { rule_id: "storahci:129".into(), disk_number, volume: volume.map(String::from), device_text: device_text.into(), ..Default::default() }.group_key()
+        };
+        assert_eq!(event(Some(1), Some("C:"), "C: · Old name (Disk 1)"), event(Some(1), Some("C:"), "C: · New name (Disk 1)"));
+        assert_eq!(event(None, Some("E:"), "Volume E:"), "storahci:129||E:");
+        assert_eq!(event(None, None, ""), "storahci:129||");
+        assert_ne!(event(None, None, "Disk 0 or 1 (same controller)"), event(None, None, "Disk 4 or 5 (same controller)"));
+    }
 
     #[test]
     fn reads_the_csharp_format() {

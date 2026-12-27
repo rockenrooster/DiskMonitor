@@ -94,6 +94,11 @@ fn is_under(path: &str, root: &str) -> bool {
 }
 
 fn resolve_data_dir() -> PathBuf {
+    if cfg!(test) {
+        // Tests provoke failures, and those are logged: beside the test program, not in the log of
+        // the copy that is installed on this PC.
+        return exe_path().with_file_name("test-data");
+    }
     if let Ok(path) = std::env::var(DATA_DIR_VARIABLE)
         && !path.trim().is_empty()
     {
@@ -114,6 +119,11 @@ fn resolve_data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_stay_out_of_the_users_data() {
+        assert_eq!(data_dir().parent(), exe_path().parent());
+    }
 
     #[test]
     fn under_program_files_is_case_insensitive() {

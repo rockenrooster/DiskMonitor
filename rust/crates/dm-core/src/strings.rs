@@ -151,6 +151,21 @@ pub fn device_disk_with_letters(disk: i32, name: &str, letters: &str) -> String 
 pub fn device_volume(letter: &str) -> String {
     format!("Volume {letter}")
 }
+/// For an event that names only a controller with several disks: "Disk 0, 1 or 2 (same controller)".
+pub fn device_same_controller(disks: &[i32]) -> String {
+    let mut text = String::from("Disk ");
+    for (index, disk) in disks.iter().enumerate() {
+        let separator = if index == 0 {
+            ""
+        } else if index + 1 == disks.len() {
+            " or "
+        } else {
+            ", "
+        };
+        text.push_str(&format!("{separator}{disk}"));
+    }
+    text + " (same controller)"
+}
 
 // Health notes (subplan 06, section 3)
 pub const NOTE_FAILURE_PREDICTED: &str = "The drive predicts its own failure";

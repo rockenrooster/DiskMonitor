@@ -4,7 +4,7 @@ use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW
 use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
 use super::native::{self, DeviceIdentity};
-use super::{BusType, DriveSnapshot, HealthStatus, MediaKind, PhysicalDisk, SmartAttribute, VolumeInfo};
+use super::{BusType, DriveSnapshot, HealthStatus, HiddenVolume, MediaKind, PhysicalDisk, SmartAttribute, VolumeInfo};
 use crate::time::UtcTime;
 use crate::win::{Handle, QuietDriveErrors, bytes, from_wide_nul, to_wide};
 use crate::{elevation, strings};
@@ -33,7 +33,8 @@ pub fn scan(temperature_warning_c: i32, previous: &DriveSnapshot) -> DriveSnapsh
             disks.push(disk);
         }
     }
-    DriveSnapshot { taken_utc: UtcTime::now(), disks, volumes }
+    let hidden_volumes = scan_hidden_volumes(&volumes);
+    DriveSnapshot { taken_utc: UtcTime::now(), disks, volumes, hidden_volumes }
 }
 
 /// Applies the health rules to a disk's raw readings.
@@ -139,6 +140,7 @@ fn scan_disk(number: i32, temperature_warning_c: i32, previous: Option<&Physical
         firmware: identity.firmware.clone(),
         bus: identity.bus,
         removable_media: identity.removable_media,
+        port_device: native::query_port_device(&device),
         size_bytes: size,
         media: resolve_media(&device, &identity, synthetic),
         ..Default::default()
@@ -149,7 +151,7 @@ fn scan_disk(number: i32, temperature_warning_c: i32, previous: Option<&Physical
     // Health queries wake a spun-down drive, so a sleeping drive keeps its last readings.
     if !native::is_powered_on(&device) {
         return Some(match previous.filter(|p| p.key() == disk.key()) {
-            Some(previous) => PhysicalDisk { number, asleep: true, ..previous.clone() },
+            Some(previous) => PhysicalDisk { number, port_device: disk.port_device, asleep: true, ..previous.clone() },
             None => evaluate(PhysicalDisk { asleep: true, ..disk }, temperature_warning_c),
         });
     }
@@ -328,6 +330,23 @@ fn scan_volumes() -> Vec<VolumeInfo> {
     volumes
 }
 
+/// The volumes that `volumes` does not list, as far as they lie on a disk (a CD drive does not).
+fn scan_hidden_volumes(volumes: &[VolumeInfo]) -> Vec<HiddenVolume> {
+    let mut hidden = Vec::new();
+    for guid_path in native::list_volume_guid_paths() {
+        if volumes.iter().any(|v| v.guid_path.eq_ignore_ascii_case(&guid_path)) {
+            continue;
+        }
+        let device = guid_path.trim_end_matches('\\'); // with the backslash it would be the root folder
+        let disk_numbers = native::query_volume_disk_numbers(&native::open_device(device));
+        if !disk_numbers.is_empty() {
+            let nt_device = native::query_nt_device_name(device.trim_start_matches(r"\\?\"));
+            hidden.push(HiddenVolume { guid_path, nt_device, disk_numbers });
+        }
+    }
+    hidden
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +387,12 @@ mod tests {
         let snapshot = scan(60, &DriveSnapshot::default());
         assert!(!snapshot.volumes.is_empty());
         assert!(snapshot.disks.iter().all(|d| d.number >= 0));
+        for hidden in &snapshot.hidden_volumes {
+            assert!(hidden.guid_path.starts_with(r"\\?\Volume{") && hidden.nt_device.starts_with(r"\Device\"), "{hidden:?}");
+            assert!(!hidden.disk_numbers.is_empty() && snapshot.find_volume_by_guid(&hidden.guid_path).is_none(), "{hidden:?}");
+        }
+        // What Windows lists is either shown with its letter, or hidden, or on no disk.
+        let with_letter: Vec<HiddenVolume> = scan_hidden_volumes(&[]);
+        assert!(snapshot.volumes.iter().filter(|v| !v.disk_numbers.is_empty()).all(|v| with_letter.iter().any(|h| h.guid_path == v.guid_path && h.nt_device == v.nt_device)));
     }
 }
