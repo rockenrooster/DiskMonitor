@@ -1,5 +1,8 @@
 # Parity with the C# app (2.0.0.4)
 
+This page describes version 2.1.0.0, the release that replaced the C# app. The app has moved on since: later
+versions look and behave differently on purpose, and `CHANGELOG.md` says where.
+
 The Rust app replaces the C# app in place: same executable name, install folder, AppId, data folder,
 settings and state files, single-instance mutex, pipe names, scheduled task, Run value, toast app ID,
 protocol links, update channel, release assets and signing key. Version 2.0.x updates to it through its

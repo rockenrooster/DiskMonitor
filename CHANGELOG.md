@@ -2,7 +2,27 @@
 
 ## Unreleased
 
-- Add upcoming user-visible changes here before tagging a release.
+- Notifications reach you again. In 2.1.0.0, Windows rejected every one of them until Disk Monitor's window had been opened once, so a copy that had only started with Windows stayed silent.
+- A running repair is never cut short. Until now it stopped half-way when Disk Monitor exited, updated itself or crashed, which can damage a volume. While a repair runs, Disk Monitor also asks Windows to wait before shutting down.
+- Warnings no longer hold back the notification of a critical problem, and a notification says how many earlier ones were held back.
+- Problems logged while Disk Monitor was not running are always reported. A log that cannot be read or watched is tried again, and Overview says so meanwhile.
+- More events name their drive, including those in which Windows names only the controller or a volume without a letter.
+- Drive pools and other virtual volumes that only look like NTFS are marked on Check Disk and no longer scanned, because CHKDSK cannot check them.
+- A scan that could not check a volume says so instead of reporting problems, and one such volume no longer ends a scan of all volumes. Repairs that worked, wait for a restart or failed are told apart, also in their notification.
+- Drives and volumes appear a few seconds after they are plugged in. A sleeping drive shows when its health was really read. Two drives in one dock that report the same serial number no longer raise the same alert at every check.
+- An update no longer turns *Start with Windows* back on, deletes its installer afterwards, waits for a running scan, and tries again after an hour when the check did not get through.
+- Settings and Check Disk open when the program's folder has characters such as é or 山 in its name; the app used to end there.
+- The window needs about a sixth of the processor time it used to while a scan runs, and closing it frees almost half of its memory. The Events page stays quick with tens of thousands of events.
+- Disk Monitor writes its state to the disk only when something changed, instead of about ten times an hour. A damaged settings or state file is kept as a copy that ends in `.bad`.
+- Long drop-down lists scroll. The times for quiet hours used to open mostly off the screen.
+- The mouse wheel scrolls as far as set in Windows, and touchpads scroll smoothly.
+- Page Up, Page Down, Home and End scroll the pages, Tab always brings the selected control into view, and Shift+F10 opens an event's menu.
+- Events has a Search button, and its filters wrap in a narrow window instead of being cut off.
+- A notification you click while Disk Monitor is not running opens its event or its scan as soon as everything is loaded.
+- In high contrast, the ring on Overview and the bars for used space show how full they are.
+- Narrator reads the numbers on the Overview cards.
+- The icon in the notification area appears even when Windows is not ready for it at sign-in.
+- Smaller fixes: long file paths in event messages wrap, texts that are cut off show in full in a tooltip, disabled buttons say why, Overview's buttons keep the focus when the page refreshes, and *Licences* works in a portable copy.
 
 ## 2.1.0.0 - 2026-12-17
 

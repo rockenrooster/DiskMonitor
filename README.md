@@ -63,13 +63,13 @@ high contrast themes, at any display scale.
   errors, classified by a rule catalog into physical, file system, drive health and capacity problems.
 - **Drive health** from S.M.A.R.T. and NVMe readings, read without administrator rights: reallocated and
   pending sectors, media errors, wear, temperature, spare capacity. A reading that gets worse raises an
-  alert; a sleeping drive is never woken.
+  alert; a sleeping drive is never woken. Drives appear as soon as they are plugged in.
 - **Four severity tiers** (Critical, High, Medium, Low), each with its own notification, sound and
   stay-on-screen options. Any kind of event can be moved to another tier or turned off.
 - **Notifications** that open the event, or offer a scan of the volume, with quiet hours, snooze, repeat
   combining and a burst limit. Nothing in a notification repeats raw event text or file names.
 - **CHKDSK from the app**: read-only scans with live output and progress, repairs with confirmation, and
-  the result explained in one sentence.
+  the result explained in one sentence. A repair always runs to its end, even when Disk Monitor exits.
 - **Proactive checks**: a read-only scan after a file system error (at most once a day per volume),
   routine scans of fixed NTFS volumes on a schedule, and optional prompt-free scans through a registered
   task.
@@ -81,7 +81,7 @@ high contrast themes, at any display scale.
   CSV export, and a self-check for troubleshooting.
 - **Signed updates** from GitHub Releases: the manifest signature, then the installer's size and SHA-256
   are verified before anything is installed.
-- **Light on the PC**: in the notification area it uses about 2 MB of private memory and no CPU while
+- **Light on the PC**: in the notification area it uses about 3 MB of private memory and no CPU while
   nothing happens; the window opens in about 0.2 s.
 
 ## How it decides severity
@@ -114,7 +114,7 @@ rustup), and Inno Setup 6 only to build the installer locally. Run cargo from `r
 static C runtime setting from `rust\.cargo\config.toml` there.
 
 ```powershell
-cd rust; cargo test -p dm-core; cargo build -p dm-app
+cd rust; cargo test; cargo build -p dm-app
 ```
 
 Try it beside an installed copy: a development instance has its own data folder, never registers with
@@ -159,6 +159,8 @@ set `DISKMONITOR_UPDATE_SIGNING_PRIVATE_KEY_PEM_FILE` to the key file's path.
 ## Known limits
 
 - Most USB bridges do not pass drive health data through; such drives show "No health data".
+- CHKDSK cannot check drive pools and other virtual volumes that only look like NTFS. Disk Monitor marks
+  them and does not offer a scan; the drives behind them can be checked.
 - Whether a volume is marked dirty is visible only when Disk Monitor runs as administrator.
 - Some events are classified by their English message text.
 - The binaries are not code-signed, so SmartScreen may warn on first run.
