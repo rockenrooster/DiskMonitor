@@ -13,13 +13,12 @@ use crate::events::store::EventStore;
 use crate::events::{DiskEvent, resolver, rules};
 use crate::notify::{NotificationService, PostToUi};
 use crate::settings::{AppSettings, SharedSettings};
-use crate::state::StateStore;
+use crate::state::{PersistedState, StateStore};
 use crate::update::{UpdateService, Version};
-use crate::{strings, time};
+use crate::{json, paths, strings, time};
 
 /// Log name of injected test events; it names the source, it is not UI text.
 pub const TEST_LOG: &str = "Test";
-const HEARTBEAT: Duration = Duration::from_secs(10 * 60);
 
 type WindowActive = Arc<dyn Fn() -> bool + Send + Sync>;
 type ScanFinished = Arc<dyn Fn(ChkdskResult) + Send + Sync>;
@@ -46,6 +45,10 @@ pub struct AppServices {
 
 impl AppServices {
     pub fn new(post_to_ui: PostToUi, demo_mode: bool) -> Arc<AppServices> {
+        if !demo_mode {
+            json::keep_damaged::<AppSettings>(&paths::settings_file());
+            json::keep_damaged::<PersistedState>(&paths::state_file());
+        }
         let settings: SharedSettings = Arc::new(RwLock::new(AppSettings::load()));
         let state = Arc::new(StateStore::load(!demo_mode));
         let events = Arc::new(EventStore::new(state.clone()));
@@ -160,11 +163,6 @@ impl AppServices {
                 services.drives.start_timer();
                 services.monitor.start();
                 services.proactive.start();
-                // Heartbeat: everything up to now was seen, so a crash or power loss misses little.
-                loop {
-                    std::thread::sleep(HEARTBEAT);
-                    services.monitor.mark_seen(time::UtcTime::now());
-                }
             })
             .ok();
     }

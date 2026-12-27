@@ -177,7 +177,8 @@ impl DriveMonitor {
 
     fn detect_alerts(&self, snapshot: &DriveSnapshot) {
         let mut alerts = Vec::new();
-        self.inner.state.update(|state| {
+        self.inner.state.update_if(|state| {
+            let before = (state.disks.clone(), state.volumes.clone());
             for disk in &snapshot.disks {
                 if disk.health_supported && !disk.asleep {
                     self.check_disk(disk, state, &mut alerts);
@@ -186,6 +187,8 @@ impl DriveMonitor {
             for volume in &snapshot.volumes {
                 self.check_volume(volume, snapshot, state, &mut alerts);
             }
+            // Most polls find what the last one found: no reason to write the file.
+            ((), before.0 != state.disks || before.1 != state.volumes)
         });
         for alert in alerts {
             if self.inner.store.add(alert.clone())
@@ -344,6 +347,22 @@ mod tests {
     use super::*;
     use crate::settings::AppSettings;
     use crate::state::PersistedState;
+
+    #[test]
+    fn a_poll_that_finds_nothing_new_writes_nothing() {
+        let state = Arc::new(StateStore::with_state(PersistedState::default(), false));
+        let store = Arc::new(EventStore::new(state.clone()));
+        let monitor = DriveMonitor::new(Arc::new(RwLock::new(AppSettings::default())), state.clone(), store);
+        let poll = |temperature: f64, crc_errors: i64| {
+            let disk = PhysicalDisk { model: "Example".into(), serial: "S1".into(), health_supported: true, temperature_c: Some(temperature), crc_errors: Some(crc_errors), ..Default::default() };
+            let volume = VolumeInfo { letter: "C:".into(), total_bytes: 100 << 30, free_bytes: 50 << 30, ..Default::default() };
+            monitor.detect_alerts(&DriveSnapshot { disks: vec![disk], volumes: vec![volume], ..Default::default() });
+            state.take_unsaved_change()
+        };
+        assert!(poll(40.0, 0), "a drive seen for the first time");
+        assert!(!poll(41.0, 0) && !poll(39.0, 0));
+        assert!(poll(39.0, 1), "a counter rose");
+    }
 
     #[test]
     fn counters_alert_once_on_change() {

@@ -6,12 +6,16 @@ use std::fs;
 use std::io::Write;
 use std::marker::PhantomData;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::errlog;
+
+const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
 
 /// Writes `value` as indented JSON to a temporary file, flushes it to disk, then swaps it into place.
 pub fn try_write<T: Serialize>(path: &Path, value: &T, context: &str) -> bool {
@@ -39,14 +43,46 @@ pub fn try_write<T: Serialize>(path: &Path, value: &T, context: &str) -> bool {
 
 /// Reads and parses a JSON file. `Ok(None)` when it does not exist.
 pub fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
-    match fs::read(path) {
-        Ok(bytes) => {
-            // System.Text.Json accepted a UTF-8 byte order mark.
-            let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-            serde_json::from_slice(bytes).map(Some).map_err(|error| error.to_string())
-        }
+    match read_bytes(path) {
+        Ok(bytes) => parse(&bytes).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Copies a file that does not parse to "<name>.bad": the defaults that stand in for it replace it at
+/// the next save.
+pub fn keep_damaged<T: for<'de> Deserialize<'de>>(path: &Path) {
+    let Ok(bytes) = read_bytes(path) else {
+        return;
+    };
+    let Err(error) = parse::<T>(&bytes) else {
+        return;
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let kept = match fs::write(path.with_file_name(format!("{name}.bad")), &bytes) {
+        Ok(()) => format!("kept as {name}.bad"),
+        Err(error) => format!("no copy could be kept: {error}"),
+    };
+    errlog::write("Damaged file", &format!("{name} cannot be read ({error}); {kept}"));
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
+    // System.Text.Json accepted a UTF-8 byte order mark.
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    serde_json::from_slice(bytes).map_err(|error| error.to_string())
+}
+
+/// Reads a file. One that another program holds, such as a backup, gets a second to become free.
+fn read_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    let patience = Instant::now() + Duration::from_secs(1);
+    loop {
+        match fs::read(path) {
+            Err(error) if matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) && Instant::now() < patience => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -156,6 +192,49 @@ impl<'de, V: Deserialize<'de>> Deserialize<'de> for CiMap<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file with this content in a folder of its own, and the folder.
+    fn file(test: &str, content: &[u8]) -> (std::path::PathBuf, std::path::PathBuf) {
+        let folder = crate::paths::data_dir().join(test);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("settings.json"), content).unwrap();
+        (folder.join("settings.json"), folder)
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept() {
+        let half = br#"{"Theme": "Dark", "HistoryDays": 9"#;
+        let (path, folder) = file("damaged", half);
+        let bad = folder.join("settings.json.bad");
+        assert!(read::<crate::settings::AppSettings>(&path).is_err());
+        keep_damaged::<crate::settings::AppSettings>(&path);
+        assert_eq!((fs::read(&bad).unwrap().as_slice(), fs::read(&path).unwrap().as_slice()), (&half[..], &half[..]));
+
+        fs::remove_file(&bad).unwrap();
+        fs::write(&path, b"\xEF\xBB\xBF{\"Theme\": \"Dark\"}").unwrap();
+        keep_damaged::<crate::settings::AppSettings>(&path);
+        fs::remove_file(&path).unwrap();
+        keep_damaged::<crate::settings::AppSettings>(&path);
+        assert!(!bad.exists(), "neither a sound file nor a missing one is damaged");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_in_use_is_read_when_it_is_free() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (path, folder) = file("in-use", br#"{"C:": 1}"#);
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        let map = read::<CiMap<i32>>(&path);
+        assert_eq!(map.unwrap().unwrap().get("c:"), Some(&1));
+        release.join().unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn ci_map_ignores_case_and_keeps_order() {

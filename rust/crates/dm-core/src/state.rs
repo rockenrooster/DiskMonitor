@@ -143,14 +143,26 @@ impl StateStore {
     }
 
     pub fn update<T>(&self, change: impl FnOnce(&mut PersistedState) -> T) -> T {
+        self.update_if(|state| (change(state), true))
+    }
+
+    /// Like [`update`](Self::update) for a change that may turn out to be none: `change` also returns
+    /// whether it was one, and only then the file is written again.
+    pub fn update_if<T>(&self, change: impl FnOnce(&mut PersistedState) -> (T, bool)) -> T {
         let (lock, wake) = &*self.inner;
         let mut shared = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let result = change(&mut shared.state);
-        if self.persist {
-            shared.due = Some(Instant::now() + SAVE_DELAY);
+        let (result, changed) = change(&mut shared.state);
+        if changed {
+            shared.due = Some(Instant::now() + SAVE_DELAY); // without `persist` nobody acts on it
             wake.notify_all();
         }
         result
+    }
+
+    /// Whether there was a change to save since the last call.
+    #[cfg(test)]
+    pub fn take_unsaved_change(&self) -> bool {
+        self.inner.0.lock().unwrap_or_else(|e| e.into_inner()).due.take().is_some()
     }
 
     /// Writes a pending change now.
@@ -219,6 +231,17 @@ mod tests {
             }
         }
         assert_eq!(original, again, "every field keeps its C# name and value");
+    }
+
+    #[test]
+    fn only_a_change_is_saved() {
+        let store = StateStore::with_state(PersistedState::default(), false);
+        assert_eq!(store.update_if(|_| ("nothing new", false)), "nothing new");
+        assert!(!store.take_unsaved_change());
+        store.update_if(|s| (s.tray_hint_shown = true, true));
+        assert!(store.take_unsaved_change());
+        store.update(|s| s.tray_hint_shown = false);
+        assert!(store.take_unsaved_change());
     }
 
     #[test]

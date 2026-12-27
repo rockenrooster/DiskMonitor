@@ -274,10 +274,12 @@ fn mark_seen(inner: &Inner, time: UtcTime) {
     if lock(&inner.missed_since).is_some() {
         return;
     }
-    inner.state.update(|s| {
-        if time > s.last_seen_utc {
+    inner.state.update_if(|s| {
+        let newer = time > s.last_seen_utc;
+        if newer {
             s.last_seen_utc = time;
         }
+        ((), newer)
     });
 }
 
@@ -795,6 +797,16 @@ mod tests {
         // A pass that works starts the count again.
         finish_pass(&second.inner, Vec::new(), &[], now, &[]);
         assert_eq!(failures(&second), 0);
+    }
+
+    #[test]
+    fn what_was_seen_is_written_once() {
+        let monitor = monitor(UtcTime::now());
+        let state = &monitor.inner.state;
+        monitor.mark_seen(UtcTime::now().add_seconds(-1.0));
+        assert!(!state.take_unsaved_change());
+        monitor.mark_seen(UtcTime::now().add_seconds(1.0));
+        assert!(state.take_unsaved_change());
     }
 
     #[test]

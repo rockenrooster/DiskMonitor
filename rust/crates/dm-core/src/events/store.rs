@@ -158,9 +158,12 @@ impl EventStore {
             read_keys.retain(|key| keys.contains(key) || time_in_key(key).is_some_and(|time| time >= oldest_kept_utc));
             read_keys.clone()
         };
-        self.state.update(|s| {
+        self.state.update_if(|s| {
+            let alerts = s.health_events.len();
             s.health_events.retain(|e| e.time_utc >= oldest_kept_utc);
+            let changed = s.health_events.len() != alerts || s.read_keys != read_keys;
             s.read_keys = read_keys;
+            ((), changed)
         });
         self.raise_changed();
     }
@@ -317,6 +320,22 @@ mod tests {
         store.replace_log_events(vec![event("still there", 20, Tier::High, false), event("read too", 30, Tier::Low, false)], UtcTime::MIN, &before);
         assert_eq!(keys(&store), ["read too", "still there", "late"]);
         assert_eq!(store.snapshot()[0].tier, Tier::Low, "the fresh read of the same record counts");
+    }
+
+    #[test]
+    fn a_reload_that_changes_nothing_writes_nothing() {
+        let state = Arc::new(StateStore::with_state(PersistedState::default(), false));
+        let store = EventStore::new(state.clone());
+        let log = || vec![event("a", 10, Tier::High, false), event("b", 20, Tier::High, false)];
+        store.add(event("health", 30, Tier::Medium, true));
+        store.replace_log_events(log(), UtcTime::MIN, &store.snapshot());
+        store.mark_read([&*store.snapshot()[1]]);
+        assert!(state.take_unsaved_change());
+        store.replace_log_events(log(), UtcTime::MIN, &store.snapshot());
+        assert!(!state.take_unsaved_change());
+        let after_all = store.snapshot()[0].time_utc.add_seconds(1.0);
+        store.replace_log_events(Vec::new(), after_all, &store.snapshot());
+        assert!(state.take_unsaved_change(), "an alert and a read mark grew too old");
     }
 
     #[test]
