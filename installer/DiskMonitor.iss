@@ -54,7 +54,7 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\DiskMon
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\DiskMonitor.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Flags: uninsdeletekey
 
 [Run]
-Filename: "{app}\DiskMonitor.exe"; Parameters: "--register-startup"; Tasks: startup; Flags: runasoriginaluser runhidden waituntilterminated
+Filename: "{app}\DiskMonitor.exe"; Parameters: "--register-startup"; Tasks: startup; Check: AskedForStartup; Flags: runasoriginaluser runhidden waituntilterminated
 Filename: "{app}\DiskMonitor.exe"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\DiskMonitor.exe"; Flags: nowait skipifnotsilent runasoriginaluser
 
@@ -66,3 +66,20 @@ Filename: "{app}\DiskMonitor.exe"; Parameters: "--elevated-op unregister-all-tas
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\DiskMonitor\Updates"
+
+[Code]
+var
+  WasInstalled: Boolean;
+
+function InitializeSetup(): Boolean;
+begin
+  WasInstalled := RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{7375E2FD-A715-449C-949F-2E544F46B05C}_is1');
+  Result := True;
+end;
+
+// An update installs silently and repeats the tasks chosen at the first installation. Starting with
+// Windows is a setting of the app by then: the user may have turned it off, and nobody asks here.
+function AskedForStartup(): Boolean;
+begin
+  Result := not (WasInstalled and WizardSilent);
+end;

@@ -14,13 +14,16 @@ pub mod http;
 use std::fmt;
 use std::fs;
 use std::io::Write;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 use crate::time::{self, UtcTime};
 use crate::win::shell::shell_execute;
+use crate::win::strip_prefix_ignore_case;
 use crate::{Error, PRODUCT_ID, Result, errlog, paths, strings};
 
 const REPOSITORY_OWNER: &str = "rockenrooster";
@@ -87,6 +90,8 @@ impl fmt::Display for Version {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateCheckResult {
+    /// The check did not get through (no network, a server error), so it says nothing about updates.
+    pub failed: bool,
     pub current_version: Version,
     pub latest_version: Option<Version>,
     pub latest_version_text: String,
@@ -107,6 +112,7 @@ pub struct UpdateCheckResult {
 impl UpdateCheckResult {
     fn without_release(current_version: Version, latest_version_text: &str, message: String) -> Self {
         Self {
+            failed: false,
             current_version,
             latest_version: None,
             latest_version_text: latest_version_text.to_string(),
@@ -127,13 +133,14 @@ impl UpdateCheckResult {
     }
 
     pub fn error(current_version: Version, message: String) -> Self {
-        Self::without_release(current_version, strings::UPDATE_LATEST_UNKNOWN, message)
+        Self { failed: true, ..Self::without_release(current_version, strings::UPDATE_LATEST_UNKNOWN, message) }
     }
 
     /// A result for demo mode and screen renders: `latest` is offered as a verified update.
     pub fn preview(current_version: Version, latest: Version) -> Self {
         let text = format!("v{latest}");
         Self {
+            failed: false,
             current_version,
             latest_version: Some(latest),
             latest_version_text: text.clone(),
@@ -287,6 +294,7 @@ fn check_core(fetch: &dyn Fetch, current: Version, public_key_pem: &str) -> Resu
     }
 
     Ok(UpdateCheckResult {
+        failed: false,
         current_version: current,
         latest_version: Some(latest),
         latest_version_text: version_text,
@@ -351,8 +359,23 @@ struct State {
     checking: bool,
     downloading: bool,
     download_progress: f64,
+    /// A download was started in this session: the installer in the update folder is wanted.
+    folder_in_use: bool,
     last_result: Option<Arc<UpdateCheckResult>>,
     last_checked: Option<UtcTime>,
+}
+
+impl State {
+    /// Takes over the result of a check. One that failed by itself, without the user asking, does not
+    /// make an update that was already found disappear.
+    fn finish_check(&mut self, result: &Arc<UpdateCheckResult>, automatic: bool) {
+        self.checking = false;
+        if automatic && result.failed && self.last_result.as_ref().is_some_and(|known| known.is_update_available) {
+            return;
+        }
+        self.last_result = Some(Arc::clone(result));
+        self.last_checked = Some(time::now());
+    }
 }
 
 type StatusCallback = Box<dyn Fn() + Send + Sync>;
@@ -362,12 +385,14 @@ type StatusCallback = Box<dyn Fn() + Send + Sync>;
 pub struct UpdateService {
     current_version: Version,
     state: Mutex<State>,
+    /// Held while files in the update folder are written or cleaned up; never taken by the UI thread.
+    folder: Mutex<()>,
     on_status_changed: Mutex<Option<StatusCallback>>,
 }
 
 impl UpdateService {
     pub fn new(current_version: Version) -> Self {
-        Self { current_version, state: Mutex::new(State::default()), on_status_changed: Mutex::new(None) }
+        Self { current_version, state: Mutex::new(State::default()), folder: Mutex::new(()), on_status_changed: Mutex::new(None) }
     }
 
     /// Called (on whichever thread made the change) when any state below changes.
@@ -453,11 +478,7 @@ impl UpdateService {
             Ok(client) => check_release(&client, self.current_version, PUBLIC_KEY_PEM),
             Err(error) => UpdateCheckResult::error(self.current_version, strings::update_error(&error.message)),
         });
-        self.update_state(|state| {
-            state.checking = false;
-            state.last_result = Some(Arc::clone(&result));
-            state.last_checked = Some(time::now());
-        });
+        self.update_state(|state| state.finish_check(&result, automatic));
         Some(result)
     }
 
@@ -492,9 +513,13 @@ impl UpdateService {
         }
         self.update_state(|state| {
             state.downloading = true;
+            state.folder_in_use = true;
             state.download_progress = 0.0;
         });
-        let outcome = self.download_verified(url, expected_hash, result.asset_size_bytes as u64);
+        let outcome = {
+            let _folder = self.folder.lock().unwrap_or_else(|e| e.into_inner());
+            self.download_verified(url, expected_hash, result.asset_size_bytes as u64)
+        };
         self.update_state(|state| {
             state.downloading = false;
             state.download_progress = if outcome.is_ok() { 100.0 } else { 0.0 };
@@ -578,30 +603,46 @@ impl UpdateService {
             return Err(Error::msg(strings::UPDATE_FILE_MISSING));
         }
         let result = self.last_result().ok_or_else(|| Error::msg(strings::UPDATE_CHECK_FIRST))?;
-        validate_downloaded_file(setup_path, &result)?;
-        shell_execute(&setup_path.to_string_lossy(), Some(INSTALLER_ARGUMENTS), None)
+        let checked = open_downloaded_file(setup_path, &result)?;
+        let started = shell_execute(&setup_path.to_string_lossy(), Some(INSTALLER_ARGUMENTS), None);
+        drop(checked); // now that the installer runs, or did not start
+        started
+    }
+
+    /// Removes the installers of earlier updates: they ran, and nothing needs them any more. Does
+    /// nothing once a download was started, until the next start of the app.
+    pub fn clean_folder(&self) {
+        let _folder = self.folder.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.state.lock().is_ok_and(|state| state.folder_in_use) {
+            remove_installers(&paths::update_dir());
+        }
     }
 }
 
-fn validate_downloaded_file(path: &Path, result: &UpdateCheckResult) -> Result<()> {
+/// Opens a downloaded installer and checks it. While the file stays open others may only read it, so
+/// what was checked is what runs: no program can change or replace it in between.
+fn open_downloaded_file(path: &Path, result: &UpdateCheckResult) -> Result<fs::File> {
     let Some(expected_hash) = result.asset_sha256.as_deref().filter(|hash| !hash.trim().is_empty() && result.asset_size_bytes > 0) else {
         return Err(Error::msg(strings::UPDATE_METADATA_INCOMPLETE));
     };
-    if fs::metadata(path)?.len() != result.asset_size_bytes as u64 {
+    let mut file = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path)?;
+    if file.metadata()?.len() != result.asset_size_bytes as u64 {
         return Err(Error::msg(strings::UPDATE_SIZE_MISMATCH));
     }
-    let hash = crypto::hex(&crypto::sha256_file(path)?);
+    let hash = crypto::hex(&crypto::sha256_file(&mut file)?);
     if !hash.eq_ignore_ascii_case(expected_hash.trim()) {
         return Err(Error::msg(strings::UPDATE_HASH_MISMATCH));
     }
-    Ok(())
+    Ok(file)
 }
 
-/// Removes installers left from earlier updates (the update ran; the file is no longer needed).
-pub fn clean_update_folder() {
-    let directory = paths::update_dir();
-    if let Ok(entries) = fs::read_dir(&directory) {
-        for entry in entries.flatten() {
+/// Deletes the installer and the files that go with it, and nothing else.
+fn remove_installers(directory: &Path) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(|name| strip_prefix_ignore_case(name, SETUP_ASSET_NAME).is_some()) {
             let _ = fs::remove_file(entry.path());
         }
     }
@@ -684,6 +725,86 @@ mod tests {
         assert_eq!(check_release(&offline, Version::default(), PUBLIC_KEY_PEM).message, "Could not check for updates. offline");
         let bad_tag = FakeServer(HashMap::from([(LATEST_RELEASE_API.to_string(), (200, br#"{"tag_name":"latest"}"#.to_vec()))]));
         assert_eq!(check_release(&bad_tag, Version::default(), PUBLIC_KEY_PEM).message, "Could not check for updates. The latest release tag latest is not a version.");
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = paths::data_dir().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn old_installers_are_removed_and_nothing_else() {
+        let folder = paths::update_dir();
+        let fill = || {
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            for name in ["DiskMonitor-Setup.exe", "diskmonitor-setup.exe.download", "DiskMonitor-Setup.exe.manifest.json", "DiskMonitor.exe", "メモ.txt"] {
+                fs::write(folder.join(name), b"x").unwrap();
+            }
+        };
+        let count = || fs::read_dir(&folder).unwrap().count();
+        let service = UpdateService::new(Version::default());
+        fill();
+        service.clean_folder();
+        assert!(count() == 2 && folder.join("DiskMonitor.exe").exists() && folder.join("メモ.txt").exists());
+
+        fill();
+        let offered = UpdateCheckResult { asset_sha256: Some("0".repeat(64)), asset_size_bytes: 1, download_url: Some("no address".into()), ..UpdateCheckResult::preview(Version::default(), Version([9, 0, 0, 0])) };
+        service.load_preview(offered);
+        assert!(service.download_latest().is_err());
+        fill();
+        service.clean_folder();
+        assert_eq!(count(), 5, "a download was started: its file may be about to run");
+        fs::remove_dir_all(&folder).unwrap();
+        UpdateService::new(Version::default()).clean_folder(); // no folder, no problem
+    }
+
+    #[test]
+    fn the_checked_installer_cannot_be_swapped() {
+        use std::os::windows::process::CommandExt;
+        let folder = folder("swap");
+        let setup = folder.join(SETUP_ASSET_NAME);
+        fs::copy(format!(r"{}\whoami.exe", crate::chkdsk::runner::system_directory()), &setup).unwrap();
+        let content = fs::read(&setup).unwrap();
+        let expected = |hash: String, size: usize| UpdateCheckResult { asset_sha256: Some(hash), asset_size_bytes: size as i64, ..UpdateCheckResult::preview(Version::default(), Version::default()) };
+        let hash = crypto::hex(&crypto::sha256(&content).unwrap());
+        assert_eq!(open_downloaded_file(&setup, &expected(hash.clone(), content.len() + 1)).unwrap_err().message, strings::UPDATE_SIZE_MISMATCH);
+        assert_eq!(open_downloaded_file(&setup, &expected("0".repeat(64), content.len())).unwrap_err().message, strings::UPDATE_HASH_MISMATCH);
+
+        let checked = open_downloaded_file(&setup, &expected(hash, content.len())).unwrap();
+        let other = folder.join("other.exe");
+        fs::write(&other, b"evil").unwrap();
+        assert!(fs::OpenOptions::new().write(true).open(&setup).is_err());
+        assert!(fs::remove_file(&setup).is_err() && fs::rename(&other, &setup).is_err() && fs::rename(&setup, folder.join("away.exe")).is_err());
+        let ran = std::process::Command::new(&setup).creation_flags(0x0800_0000 /* CREATE_NO_WINDOW */).output().unwrap();
+        assert!(ran.status.success(), "it can still be run");
+        drop(checked);
+        assert!(fs::rename(&other, &setup).is_ok());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_failed_check_of_its_own_keeps_the_update_found_before() {
+        let current = Version::parse("2.0.0.0").unwrap();
+        let found = Arc::new(check_release(&release_server(MANIFEST, 3203483), current, PUBLIC_KEY_PEM));
+        let failed = Arc::new(check_release(&FakeServer(HashMap::new()), current, PUBLIC_KEY_PEM));
+        let none = Arc::new(check_release(&FakeServer(HashMap::from([(LATEST_RELEASE_API.to_string(), (404, Vec::new()))])), current, PUBLIC_KEY_PEM));
+        assert!(!found.failed && failed.failed && !none.failed);
+
+        let after = |checks: &[(&Arc<UpdateCheckResult>, bool)]| {
+            let mut state = State { checking: true, ..Default::default() };
+            for (result, automatic) in checks {
+                state.finish_check(result, *automatic);
+            }
+            assert!(!state.checking);
+            state.last_result.unwrap()
+        };
+        assert_eq!(after(&[(&found, true), (&failed, true)]), found);
+        assert_eq!(after(&[(&found, true), (&failed, false)]), failed, "the user asked and gets the answer");
+        assert_eq!(after(&[(&none, true), (&failed, true)]), failed);
+        assert_eq!(after(&[(&found, true), (&none, true)]), none, "a release that was withdrawn");
     }
 
     #[test]

@@ -35,6 +35,8 @@ use crate::ui::{theme, win};
 const MUTEX_NAME: &str = "Local\\DiskMonitor.SingleInstance";
 const FIRST_UPDATE_CHECK_MS: u32 = 30_000;
 const UPDATE_INTERVAL_MS: u32 = 24 * 60 * 60 * 1000;
+/// After a check that did not get through: at sign-in the network is often not there yet.
+const UPDATE_RETRY_MS: u32 = 60 * 60 * 1000;
 /// Windows announces one drive in several steps, and a new one needs a moment before it answers.
 const DEVICES_SETTLE_MS: u32 = 3_000;
 const WM_APP_TRAY: u32 = WM_APP + 20;
@@ -295,9 +297,9 @@ impl TrayApp {
         services.start();
         let first = win::set_timer(FIRST_UPDATE_CHECK_MS, false, || {
             with_app(|app| {
+                let services = app.services.clone();
+                std::thread::spawn(move || services.updates.clean_folder());
                 app.on_update_timer();
-                let id = win::set_timer(UPDATE_INTERVAL_MS, true, || with_app(|app| app.on_update_timer()));
-                app.update_timer.set(id);
             });
         });
         app.update_timer.set(first);
@@ -622,7 +624,11 @@ impl TrayApp {
     // --- updates -----------------------------------------------------------------------------------------
 
     fn on_update_timer(&self) {
-        if self.exiting.get() || !self.services.settings().auto_check_updates {
+        if self.exiting.get() {
+            return;
+        }
+        self.plan_update_check(UPDATE_INTERVAL_MS); // unless the check below fails
+        if !self.services.settings().auto_check_updates {
             return;
         }
         let services = self.services.clone();
@@ -632,6 +638,9 @@ impl TrayApp {
                 let Some(result) = services.updates.check(true) else {
                     return;
                 };
+                if result.failed {
+                    win::post(|| with_app(|app| app.plan_update_check(UPDATE_RETRY_MS)));
+                }
                 let version = result.latest_version_text.clone();
                 if result.can_download && services.state.read(|s| s.update_notice_version.clone()).as_deref() != Some(version.as_str()) {
                     services.state.update(|s| s.update_notice_version = Some(version.clone()));
@@ -639,6 +648,13 @@ impl TrayApp {
                 }
             })
             .ok();
+    }
+
+    fn plan_update_check(&self, ms: u32) {
+        if !self.exiting.get() {
+            let timer = win::set_timer(ms, false, || with_app(|app| app.on_update_timer()));
+            win::kill_timer(self.update_timer.replace(timer));
+        }
     }
 }
 

@@ -148,3 +148,34 @@ jobs:
           $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name DiskMonitor -ErrorAction SilentlyContinue
           if ($run) { throw "Uninstall left the Run value behind" }
           "Upgrade and uninstall verified"
+
+      # Starting with Windows is chosen at the first installation. An update, which installs silently,
+      # must not turn it back on for a user who has turned it off since.
+      - name: Update from v2.1.0.0, then a first installation
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          . .github\scripts\installed-app.ps1
+          $version = (Get-Content rust\VERSION -Raw).Trim()
+          $new = Join-Path $env:RUNNER_TEMP "installer\DiskMonitor-Setup.exe"
+          $released = Join-Path $env:RUNNER_TEMP "v2.1.0.0"
+          gh release download v2.1.0.0 --repo rockenrooster/DiskMonitor --pattern DiskMonitor-Setup.exe --dir $released
+
+          Install-App (Join-Path $released "DiskMonitor-Setup.exe") "2.1.0.0" $silent
+          Wait-App
+          if (-not (Get-RunValue)) { throw "The first installation did not turn on starting with Windows" }
+          Start-Process $exe -ArgumentList "--unregister-startup" -Wait
+          if (Get-RunValue) { throw "Starting with Windows could not be turned off" }
+
+          Install-App $new $version $updater
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash "rust\target\release\DiskMonitor.exe").Hash) { throw "The installed executable is not this build" }
+          Wait-App
+          if (Get-RunValue) { throw "The update turned starting with Windows back on" }
+          Uninstall-App
+
+          Install-App $new $version $silent
+          Wait-App
+          if (-not (Get-RunValue)) { throw "A first installation of this build does not turn on starting with Windows" }
+          Uninstall-App
