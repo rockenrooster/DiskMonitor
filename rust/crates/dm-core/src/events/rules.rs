@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 
 use super::{ErrorKind, Tier};
 use crate::json::CiMap;
-use crate::win::{contains_folded, fold_case};
+use crate::win::{contains_folded, fold_case, trailing_digits};
 
 /// How one kind of event is tiered and explained.
 #[derive(Clone, PartialEq, Debug)]
@@ -201,9 +201,9 @@ fn bad_sector_kilobytes(text: &str) -> Option<i64> {
     let mut from = 0;
     while let Some(found) = folded[from..].find(needle) {
         let at = from + found;
-        let digits_start = folded[..at].rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
-        if digits_start < at {
-            return folded[digits_start..at].parse().ok();
+        let digits = trailing_digits(&folded[..at]);
+        if !digits.is_empty() {
+            return digits.parse().ok();
         }
         from = at + needle.len();
     }
@@ -424,6 +424,13 @@ mod tests {
         let capped = classify(&raw("System", "volsnap", 999, 1, "x"), &none).unwrap();
         assert_eq!(capped.tier, Tier::Low);
         assert!(classify(&raw("System", "disk", 999, 4, "x"), &none).is_none());
+    }
+
+    #[test]
+    fn bad_sectors_are_counted_after_any_character() {
+        assert_eq!(bad_sector_kilobytes("  1024 KB in bad sectors."), Some(1024));
+        assert_eq!(bad_sector_kilobytes("約1024 KB in bad sectors."), Some(1024));
+        assert_eq!(bad_sector_kilobytes("no KB in bad sectors, 8 kb in bad sectors"), Some(8));
     }
 
     #[test]

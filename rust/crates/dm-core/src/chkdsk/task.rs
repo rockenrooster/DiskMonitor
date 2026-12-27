@@ -15,6 +15,7 @@ use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, WaitForSingleObjec
 
 use super::helper;
 use super::runner::{decode_oem, system_directory};
+use crate::win::strip_prefix_ignore_case;
 use crate::{cli, elevation, errlog, paths};
 
 pub const OPERATION_SWITCH: &str = "--elevated-op";
@@ -162,18 +163,25 @@ fn unregister_all() -> i32 {
     if exit_code != 0 {
         return exit_code;
     }
-    let prefix = format!(r"{FOLDER}\ScanHelper-");
     let mut result = 0;
-    for line in output.lines().map(str::trim).filter(|line| !line.is_empty()) {
-        let name = line.split(',').next().unwrap_or("").trim_matches('"');
-        if name.len() > prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(&prefix) && elevation::is_valid_sid(&name[prefix.len()..]) {
-            let deleted = run_schtasks(&format!("/Delete /TN \"{name}\" /F")).0;
-            if deleted != 0 {
-                result = deleted;
-            }
+    for name in scan_task_names(&output) {
+        let deleted = run_schtasks(&format!("/Delete /TN \"{name}\" /F")).0;
+        if deleted != 0 {
+            result = deleted;
         }
     }
     result
+}
+
+/// This app's scan tasks in schtasks' CSV list of every task on the PC, whose names can be in any
+/// language.
+fn scan_task_names(output: &str) -> Vec<&str> {
+    let prefix = format!(r"{FOLDER}\ScanHelper-");
+    output
+        .lines()
+        .map(|line| line.trim().split(',').next().unwrap_or("").trim_matches('"'))
+        .filter(|name| strip_prefix_ignore_case(name, &prefix).is_some_and(elevation::is_valid_sid))
+        .collect()
 }
 
 fn run_schtasks(arguments: &str) -> (i32, String) {
@@ -211,5 +219,12 @@ mod tests {
     fn escapes_like_security_element() {
         assert_eq!(escape(r#"C:\A&B <x> "q" 'a'"#), r#"C:\A&amp;B &lt;x&gt; &quot;q&quot; &apos;a&apos;"#);
         assert_eq!(task_name("S-1-5-21-1"), r"\DiskMonitor\ScanHelper-S-1-5-21-1");
+    }
+
+    #[test]
+    fn finds_its_own_tasks_among_names_in_any_language() {
+        let list = "\"\\バックアップ 毎日の作業\",\"N/A\",\"Ready\"\r\n\r\n\"\\DiskMonitor\\ScanHelper-S-1-5-21-1-2\",\"N/A\",\"Ready\"\r\n\
+            \"\\diskmonitor\\scanhelper-S-1-5-21-1-3\",\"N/A\",\"Ready\"\r\n\"\\DiskMonitor\\ScanHelper-other\",\"N/A\",\"Ready\"\r\n\"\\Обновление системы\",\"N/A\",\"Ready\"\r\n";
+        assert_eq!(scan_task_names(list), [r"\DiskMonitor\ScanHelper-S-1-5-21-1-2", r"\diskmonitor\scanhelper-S-1-5-21-1-3"]);
     }
 }

@@ -17,6 +17,7 @@ use crate::state::StateStore;
 use crate::strings;
 use crate::time::{self, TICKS_PER_HOUR, TICKS_PER_MINUTE, TICKS_PER_SECOND, UtcTime};
 use crate::update::crypto;
+use crate::win::strip_prefix_ignore_case;
 use toast::ToastSetting;
 
 const MAX_TOASTS_PER_MINUTE: usize = 4;
@@ -464,8 +465,7 @@ fn decide(inner: &mut Inner, group_key: &str, tier: Tier, coalesce_minutes: i32,
 fn is_suppressed(inner: &mut Inner, item: &DiskEvent, now: UtcTime) -> bool {
     inner.suppressions.retain(|s| s.until > now);
     inner.suppressions.iter().any(|s| {
-        item.rule_id.len() >= s.rule_prefix.len()
-            && item.rule_id[..s.rule_prefix.len()].eq_ignore_ascii_case(&s.rule_prefix)
+        strip_prefix_ignore_case(&item.rule_id, &s.rule_prefix).is_some()
             && match (&s.volume, &item.volume) {
                 (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
                 _ => true,

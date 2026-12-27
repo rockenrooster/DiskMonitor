@@ -14,13 +14,20 @@ use dm_core::chkdsk::{helper, task};
 use dm_core::notify::shell as shell_registration;
 use dm_core::settings::AppSettings;
 use dm_core::{cli, errlog, priority, startup};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
 fn main() {
     // A background program, helpers included: lowest CPU, I/O and memory priority.
     priority::lower();
     let args: Vec<String> = std::env::args().skip(1).collect();
     install_panic_hook();
-    std::process::exit(run(&args));
+    let code = run(&args);
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    // Everything worth keeping is saved. A normal exit would run the UI thread's thread-local
+    // destructors while Windows unloads the process, after COM and GDI+ have shut down: releasing the
+    // toast notifier, pens, paths and fonts then can crash (seen in combase.dll).
+    unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+    std::process::exit(code); // not reached: a process can always end itself
 }
 
 /// A panic is a bug: record it and exit (the build aborts on panic).

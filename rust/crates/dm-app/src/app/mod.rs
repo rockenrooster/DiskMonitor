@@ -12,6 +12,7 @@ use dm_core::events::Tier;
 use dm_core::notify::links::{self, LinkTarget};
 use dm_core::notify::shell as shell_registration;
 use dm_core::services::AppServices;
+use dm_core::win::strip_prefix_ignore_case;
 use dm_core::{cli, errlog, ipc, paths, startup, strings, time};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
@@ -42,7 +43,7 @@ fn wide(text: &str) -> Vec<u16> {
 /// The command to deliver: a diskmonitor: link, exit, simulate, tray, or show.
 pub fn command_for(args: &[String]) -> String {
     let prefix = format!("{}:", paths::PROTOCOL_SCHEME);
-    if let Some(link) = args.iter().find(|a| a.len() >= prefix.len() && a[..prefix.len()].eq_ignore_ascii_case(&prefix)) {
+    if let Some(link) = args.iter().find(|a| strip_prefix_ignore_case(a, &prefix).is_some()) {
         return link.clone();
     }
     if cli::has(args, "--exit") {
@@ -334,15 +335,13 @@ impl TrayApp {
         if command.eq_ignore_ascii_case("tray") {
             return;
         }
-        if command.len() > 9 && command[..9].eq_ignore_ascii_case("simulate ") {
+        if let Some(kind) = strip_prefix_ignore_case(command, "simulate ") {
             if self.dev {
-                self.services.inject_test_event(command[9..].trim());
+                self.services.inject_test_event(kind.trim());
             }
             return;
         }
-        let prefix = format!("{}:", paths::PROTOCOL_SCHEME);
-        let is_link = command.len() >= prefix.len() && command[..prefix.len()].eq_ignore_ascii_case(&prefix);
-        if !is_link {
+        if strip_prefix_ignore_case(command, &format!("{}:", paths::PROTOCOL_SCHEME)).is_none() {
             if !command.is_empty() && !command.eq_ignore_ascii_case("show") {
                 self.log_unknown(command);
             }
@@ -650,5 +649,21 @@ impl win::Wnd for SinkHandler {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_from_any_command_line() {
+        let command = |args: &[&str]| command_for(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!(command(&["DiskMonitor:open?page=Events"]), "DiskMonitor:open?page=Events");
+        assert_eq!(command(&["--exit"]), "exit");
+        assert_eq!(command(&["--simulate", "critical"]), "simulate critical");
+        assert_eq!(command(&["--tray"]), "tray");
+        // Text whose bytes 9 and 12 lie inside a character.
+        assert_eq!(command(&["ab山田太郎", "C:\\Users\\山田太郎\\メモ.txt"]), "show");
     }
 }

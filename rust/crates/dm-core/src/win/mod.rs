@@ -209,6 +209,17 @@ pub fn cmp_ignore_case(left: &str, right: &str) -> Ordering {
     left.chars().map(fold).cmp(right.chars().map(fold))
 }
 
+/// What follows `prefix` (ASCII, any case) at the start of `text`, or `None` without it. Text from
+/// outside may have any character there, so nothing is sliced by a byte count unseen.
+pub fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len()).filter(|start| start.eq_ignore_ascii_case(prefix)).map(|_| &text[prefix.len()..])
+}
+
+/// The ASCII digits `text` ends with (empty when it ends with something else).
+pub fn trailing_digits(text: &str) -> &str {
+    &text[text.trim_end_matches(|c: char| c.is_ascii_digit()).len()..]
+}
+
 /// Case-insensitive substring test. `needle_folded` must already be passed through
 /// [`fold_case`], so a filter typed once is folded once rather than per row.
 pub fn contains_folded(haystack: &str, needle_folded: &str) -> bool {
@@ -276,6 +287,17 @@ mod tests {
         assert!(contains_folded("Ünïcode Name", &fold_case("ÜNÏ")));
         assert!(!contains_folded("short", &fold_case("much longer")));
         assert!(contains_folded("anything", ""));
+    }
+
+    #[test]
+    fn prefixes_and_digits_never_split_a_character() {
+        assert_eq!(strip_prefix_ignore_case("DiskMonitor:open", "diskmonitor:"), Some("open"));
+        assert_eq!(strip_prefix_ignore_case("disk", "diskmonitor:"), None);
+        assert_eq!(strip_prefix_ignore_case("山田太郎", "simulate "), None);
+        assert_eq!(strip_prefix_ignore_case("ab山田太郎", "simulate "), None, "byte 9 lies inside a character");
+        assert_eq!(trailing_digits("about 1024"), "1024");
+        assert_eq!(trailing_digits("約45"), "45");
+        assert_eq!(trailing_digits("約"), "");
     }
 
     #[test]

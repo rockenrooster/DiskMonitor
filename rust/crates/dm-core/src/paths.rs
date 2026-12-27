@@ -90,7 +90,7 @@ fn is_under(path: &str, root: &str) -> bool {
         return false;
     }
     let prefix = format!("{}\\", root.trim_end_matches('\\'));
-    path.len() > prefix.len() && crate::win::eq_ignore_case(&path[..prefix.len()], &prefix)
+    path.len() > prefix.len() && path.get(..prefix.len()).is_some_and(|start| crate::win::eq_ignore_case(start, &prefix))
 }
 
 fn resolve_data_dir() -> PathBuf {
@@ -121,5 +121,16 @@ mod tests {
         assert!(is_under(r"C:\Program Files\DiskMonitor\DiskMonitor.exe", r"C:\Program Files\"));
         assert!(!is_under(r"C:\Program FilesX\DiskMonitor.exe", r"C:\Program Files"));
         assert!(!is_under(r"C:\Tools\DiskMonitor.exe", ""));
+    }
+
+    #[test]
+    fn a_folder_name_in_any_script_is_compared_safely() {
+        // The length of "C:\Program Files\" ends inside a character of these paths.
+        for path in [r"C:\Users\山田太郎\Downloads\DiskMonitor.exe", r"C:\Users\Иван\DiskMonitor.exe", r"C:\Users\Zoë Müller\DiskMonitor.exe"] {
+            for root in [r"C:\Program Files", r"C:\Program Files (x86)", r"C:\Programme"] {
+                assert!(!is_under(path, root), "{path} is not under {root}");
+            }
+        }
+        assert!(is_under(r"C:\Users\山田太郎\DiskMonitor.exe", r"c:\users\山田太郎"));
     }
 }

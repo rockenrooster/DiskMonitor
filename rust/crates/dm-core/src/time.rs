@@ -198,10 +198,11 @@ impl UtcTime {
             None | Some(b'Z') | Some(b'z') if rest.len() <= 1 => {}
             Some(sign @ (b'+' | b'-')) => {
                 let offset = rest.get(1..)?;
+                let part = |range: std::ops::Range<usize>| offset.get(range)?.parse::<i64>().ok();
                 let (oh, om) = match offset.len() {
-                    5 if offset.as_bytes()[2] == b':' => (offset[0..2].parse::<i64>().ok()?, offset[3..5].parse::<i64>().ok()?),
-                    4 => (offset[0..2].parse::<i64>().ok()?, offset[2..4].parse::<i64>().ok()?),
-                    2 => (offset.parse::<i64>().ok()?, 0),
+                    5 if offset.as_bytes()[2] == b':' => (part(0..2)?, part(3..5)?),
+                    4 => (part(0..2)?, part(2..4)?),
+                    2 => (part(0..2)?, 0),
                     _ => return None,
                 };
                 let shift = oh * TICKS_PER_HOUR + om * TICKS_PER_MINUTE;
@@ -418,7 +419,12 @@ mod tests {
         let a = UtcTime::parse("2026-01-02T03:04:05+02:00").unwrap();
         assert_eq!(a, UtcTime::parse("2026-01-02T01:04:05Z").unwrap());
         assert!(UtcTime::parse("2026-13-02T03:04:05Z").is_none());
+        assert_eq!(UtcTime::parse("2026-01-02T03:04:05-0130"), UtcTime::parse("2026-01-02T04:34:05Z"));
         assert!(UtcTime::parse("nonsense").is_none());
+        // Damaged text: a character where the offset's digits belong, or anywhere else.
+        for text in ["2026-01-02T03:04:05+漢1", "2026-01-02T03:04:05+漢字", "2026-01-02T03:04:05.漢", "2026-01-02漢", "漢字漢字漢字", "2026-漢1-02"] {
+            assert!(UtcTime::parse(text).is_none(), "{text}");
+        }
     }
 
     #[test]

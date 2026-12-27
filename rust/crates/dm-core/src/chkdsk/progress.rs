@@ -7,6 +7,7 @@
 
 use super::ChkdskMode;
 use crate::time::UtcTime;
+use crate::win::trailing_digits;
 
 const MINIMUM_FOR_ESTIMATE: f64 = 0.05;
 const MINIMUM_ELAPSED_SECONDS: f64 = 10.0;
@@ -164,9 +165,9 @@ fn percent_complete(text: &str) -> Option<i32> {
     let mut from = 0;
     while let Some(found) = folded[from..].find(" percent complete") {
         let at = from + found;
-        let start = text[..at].rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
-        if start < at {
-            return number(&text[start..at]);
+        let digits = trailing_digits(&text[..at]);
+        if !digits.is_empty() {
+            return number(digits);
         }
         from = at + 1;
     }
@@ -214,6 +215,7 @@ mod tests {
         assert_eq!(p.percent, Some(45));
         assert!(is_percent_complete("100 percent complete."));
         assert!(!is_percent_complete("percent complete"));
+        assert_eq!(percent_complete("約45 percent complete."), Some(45));
         assert_eq!(counts_total("Progress: 5 of 188874 done; Stage:  3%"), Some(188874));
         assert_eq!(stage_percent("Stage:  3 %"), Some(3));
     }
