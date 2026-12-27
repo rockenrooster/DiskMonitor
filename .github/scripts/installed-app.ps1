@@ -43,22 +43,25 @@ function Get-RunValue {
   (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name DiskMonitor -ErrorAction SilentlyContinue).DiskMonitor
 }
 
-# The uninstaller hands over to a copy of itself in the temporary folder and returns at once. It is done
-# when that copy is gone, and with it the program and its entry in Windows.
+# The uninstaller hands over to a copy of itself in the temporary folder and returns at once. That copy
+# deletes the uninstaller last, half a second after everything else: an installation before that would
+# find the old one and give its own another name.
 function Uninstall-App {
   $log = Join-Path $env:RUNNER_TEMP "uninstall.log"
+  $folder = Split-Path $exe
   $entry = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{7375E2FD-A715-449C-949F-2E544F46B05C}_is1"
-  [void](Invoke-Installer (Join-Path $env:ProgramFiles "DiskMonitor\unins000.exe") ($silent + "/LOG=`"$log`""))
+  $code = Invoke-Installer (Join-Path $folder "unins000.exe") ($silent + "/LOG=`"$log`"")
+  if ($code -ne 0) { throw "The uninstaller failed ($code)" }
   $watch = [Diagnostics.Stopwatch]::StartNew()
-  while ((Test-Path $exe) -or (Test-Path -LiteralPath $entry) -or (Get-Process "_iu*", "unins*" -ErrorAction SilentlyContinue)) {
+  while ((Test-Path "$folder\*") -or (Test-Path -LiteralPath $entry) -or (Get-Process "_unins*", "_iu*", "unins*" -ErrorAction SilentlyContinue)) {
     if ($watch.ElapsedMilliseconds -gt 60000) {
       if (Test-Path $log) { "--- uninstall.log"; Get-Content $log }
       Show-State
-      Get-Process "_iu*", "unins*" -ErrorAction SilentlyContinue | ForEach-Object { "uninstaller still running: $($_.Name) $($_.Id)" }
-      throw "Uninstalling did not end within 60 s (program left: $(Test-Path $exe), entry left: $(Test-Path -LiteralPath $entry))"
+      Get-Process "_unins*", "_iu*", "unins*" -ErrorAction SilentlyContinue | ForEach-Object { "uninstaller still running: $($_.Name) $($_.Id)" }
+      throw "Uninstalling did not end within 60 s (files left: $((Get-ChildItem $folder -ErrorAction SilentlyContinue).Name -join ', '); entry left: $(Test-Path -LiteralPath $entry))"
     }
-    Start-Sleep -Milliseconds 200
+    Start-Sleep -Milliseconds 100
   }
   if (Get-RunValue) { throw "Uninstall left the Run value behind" }
-  "Uninstalled"
+  "Uninstalled after $($watch.ElapsedMilliseconds) ms"
 }
