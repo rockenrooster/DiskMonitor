@@ -719,6 +719,7 @@ pub const NO_HEALTH_DATA: &str =
 pub fn asleep(utc: UtcTime) -> String {
     format!("Asleep. Showing the reading from {}.", format::recent_date(utc, true, None))
 }
+pub const ASLEEP_NOT_READ: &str = "Asleep. Its health is read when it next wakes up.";
 pub const COLUMN_VOLUME: &str = "VOLUME";
 pub const COLUMN_FILE_SYSTEM: &str = "FILE SYSTEM";
 pub const COLUMN_SPACE: &str = "SPACE";
@@ -731,7 +732,7 @@ pub fn free_of(free: i64, total: i64) -> String {
 }
 pub const SCAN_ELLIPSIS: &str = "Scan…";
 pub fn health_checked(utc: UtcTime) -> String {
-    format!("Health checked {}", format::recent_date(utc, true, None))
+    if utc.is_min() { "Health not read yet".into() } else { format!("Health checked {}", format::recent_date(utc, true, None)) }
 }
 pub fn events_in_last_days(n: i64, days: i32) -> String {
     format!("{} in the last {days} days", events(n))

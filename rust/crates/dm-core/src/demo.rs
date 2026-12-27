@@ -198,9 +198,10 @@ pub fn drives(temperature_warning_c: i32, now: UtcTime) -> DriveSnapshot {
         volumes: vec![f.clone()],
         ..Default::default()
     };
+    let taken_utc = now.add_ticks(-minutes(12));
     DriveSnapshot {
-        taken_utc: now.add_ticks(-minutes(12)),
-        disks: [samsung, wd, crucial, seagate].into_iter().map(|disk| scanner::evaluate(disk, temperature_warning_c)).collect(),
+        taken_utc,
+        disks: [samsung, wd, crucial, seagate].into_iter().map(|disk| scanner::evaluate(PhysicalDisk { health_read_utc: taken_utc, ..disk }, temperature_warning_c)).collect(),
         volumes: vec![c, d, e, f],
         hidden_volumes: Vec::new(),
     }

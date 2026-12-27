@@ -141,6 +141,8 @@ pub struct PhysicalDisk {
     pub media: MediaKind,
     /// The drive was spun down, so health was not refreshed (reading it would wake the drive).
     pub asleep: bool,
+    /// When the readings below were taken; MIN while the drive has been asleep since the start.
+    pub health_read_utc: UtcTime,
     /// The drive answered at least one health query.
     pub health_supported: bool,
     pub predict_failure: Option<bool>,

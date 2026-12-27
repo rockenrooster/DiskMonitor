@@ -181,7 +181,7 @@ impl Page for DrivesPage {
                     card
                 }
             };
-            card.update(disk, snapshot.taken_utc, counts.get(&disk.number).copied().unwrap_or(0), &settings);
+            card.update(disk, counts.get(&disk.number).copied().unwrap_or(0), &settings);
         }
         let gone: Vec<i32> = self.cards.borrow().keys().filter(|k| !present.contains(k)).copied().collect();
         for key in gone {
@@ -259,9 +259,9 @@ impl DriveCard {
         card
     }
 
-    fn update(&self, disk: &PhysicalDisk, checked_utc: UtcTime, events: i64, settings: &AppSettings) {
+    fn update(&self, disk: &PhysicalDisk, events: i64, settings: &AppSettings) {
         *self.disk.borrow_mut() = Some(disk.clone());
-        self.checked_utc.set(checked_utc);
+        self.checked_utc.set(disk.health_read_utc);
         self.event_count.set(events);
         self.history_days.set(settings.history_days);
         self.low_space.set(settings.low_space_percent);
@@ -432,7 +432,8 @@ impl KitControl for DriveCard {
         y += 20.0 * s + 8.0 * s;
 
         if !disk.health_supported {
-            surfaces::info_bar(g, RectF::new(16.0 * s, y, width - 32.0 * s, 40.0 * s), Level::Low, strings::NO_HEALTH_DATA, None, dpi, false, 0.0);
+            let why = if self.checked_utc.get().is_min() { strings::ASLEEP_NOT_READ } else { strings::NO_HEALTH_DATA };
+            surfaces::info_bar(g, RectF::new(16.0 * s, y, width - 32.0 * s, 40.0 * s), Level::Low, why, None, dpi, false, 0.0);
             y += 40.0 * s + 12.0 * s;
         } else {
             let text = t.health_colors(disk.health).0;

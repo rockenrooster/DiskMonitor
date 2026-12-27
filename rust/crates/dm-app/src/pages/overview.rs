@@ -118,7 +118,8 @@ impl ViewModel {
         let healthy = count(&|h| h == HealthStatus::Good);
         let reporting = count(&|h| h != HealthStatus::Unknown);
         let attention = count(&|h| matches!(h, HealthStatus::Caution | HealthStatus::Bad));
-        let no_data = count(&|h| h == HealthStatus::Unknown);
+        // A drive that has been asleep since the start may well report health data once it wakes.
+        let no_data = drives.disks.iter().filter(|d| d.health == HealthStatus::Unknown && !d.health_read_utc.is_min()).count() as i64;
 
         let unread_by_tier: HashMap<Tier, i64> = Tier::DESCENDING.iter().map(|&tier| (tier, unread.for_tier(tier))).collect();
         let mut last24: HashMap<Tier, i64> = Tier::DESCENDING.iter().map(|&tier| (tier, 0)).collect();

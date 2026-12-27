@@ -16,6 +16,7 @@ use dm_core::win::strip_prefix_ignore_case;
 use dm_core::{cli, errlog, ipc, paths, startup, strings, time};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, SetLastError, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+use windows_sys::Win32::System::Ioctl::GUID_DEVINTERFACE_DISK;
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -34,6 +35,8 @@ use crate::ui::{theme, win};
 const MUTEX_NAME: &str = "Local\\DiskMonitor.SingleInstance";
 const FIRST_UPDATE_CHECK_MS: u32 = 30_000;
 const UPDATE_INTERVAL_MS: u32 = 24 * 60 * 60 * 1000;
+/// Windows announces one drive in several steps, and a new one needs a moment before it answers.
+const DEVICES_SETTLE_MS: u32 = 3_000;
 const WM_APP_TRAY: u32 = WM_APP + 20;
 const TRAY_ID: u32 = 1;
 
@@ -231,6 +234,10 @@ pub struct TrayApp {
     exiting: Cell<bool>,
     /// Windows was given a reason not to shut down (a repair at work).
     holds_shutdown: Cell<bool>,
+    /// The registration that has Windows announce disks to the sink window.
+    disk_notices: Cell<HDEVNOTIFY>,
+    /// Runs since a disk or volume came or went last; its end reads the drives again.
+    devices_timer: Cell<usize>,
     tray_icon: Cell<HICON>,
     shown_badge: Cell<Option<TrayBadge>>,
     tray_text: RefCell<String>,
@@ -257,6 +264,8 @@ impl TrayApp {
             window_active: Arc::new(AtomicBool::new(false)),
             exiting: Cell::new(false),
             holds_shutdown: Cell::new(false),
+            disk_notices: Cell::new(std::ptr::null_mut()),
+            devices_timer: Cell::new(0),
             tray_icon: Cell::new(std::ptr::null_mut()),
             shown_badge: Cell::new(None),
             tray_text: RefCell::new(String::new()),
@@ -267,6 +276,7 @@ impl TrayApp {
         // so sign-out and the installer can close the app.
         let sink = win::create(win::WINDOW_CLASS, WS_EX_TOOLWINDOW, WS_POPUP, std::ptr::null_mut(), -32000, -32000, 1, 1, "Disk Monitor", Rc::new(SinkHandler));
         app.sink.set(sink);
+        app.disk_notices.set(register_disk_notices(sink));
         shell_registration::ensure(&|path| icon_art::save_png(path, 256));
         startup::refresh(services.settings().start_minimized);
         app.add_tray_icon();
@@ -327,9 +337,20 @@ impl TrayApp {
         self.ipc.borrow_mut().take();
         win::kill_timer(self.update_timer.replace(0));
         win::kill_timer(self.snooze_timer.replace(0));
+        win::kill_timer(self.devices_timer.replace(0));
+        unsafe { UnregisterDeviceNotification(self.disk_notices.replace(std::ptr::null_mut())) };
         self.services.shutdown();
         win::destroy(self.sink.get());
         unsafe { PostQuitMessage(0) };
+    }
+
+    /// A disk or volume came or went: the drives are read again once it has been quiet for a moment.
+    fn on_devices_changed(&self) {
+        if self.exiting.get() {
+            return;
+        }
+        let timer = win::set_timer(DEVICES_SETTLE_MS, false, || with_app(|app| app.services.drives.refresh_async()));
+        win::kill_timer(self.devices_timer.replace(timer));
     }
 
     /// While a repair changes a volume, asks Windows to wait and tells the user why. True when it must.
@@ -621,6 +642,24 @@ impl TrayApp {
     }
 }
 
+/// Asks Windows to tell a window about every disk that comes or goes. It announces volumes unasked.
+fn register_disk_notices(window: HWND) -> HDEVNOTIFY {
+    let filter = DEV_BROADCAST_DEVICEINTERFACE_W {
+        dbcc_size: size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+        dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE,
+        dbcc_classguid: GUID_DEVINTERFACE_DISK,
+        ..Default::default()
+    };
+    unsafe { RegisterDeviceNotificationW(window, (&raw const filter).cast(), DEVICE_NOTIFY_WINDOW_HANDLE) }
+}
+
+/// Whether a WM_DEVICECHANGE says that a disk or a volume came or went.
+fn is_drive_change(wparam: WPARAM, lparam: LPARAM) -> bool {
+    matches!(wparam as u32, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE)
+        && lparam != 0
+        && matches!(unsafe { (*(lparam as *const DEV_BROADCAST_HDR)).dbch_devicetype }, DBT_DEVTYP_DEVICEINTERFACE | DBT_DEVTYP_VOLUME)
+}
+
 fn dpi_at(x: i32, y: i32) -> u32 {
     let monitor = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
     let (mut dx, mut dy) = (96u32, 96u32);
@@ -654,6 +693,12 @@ impl win::Wnd for SinkHandler {
                 }
                 Some(1)
             }
+            WM_DEVICECHANGE => {
+                if is_drive_change(wparam, lparam) {
+                    with_app(|app| app.on_devices_changed());
+                }
+                None
+            }
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
                 if theme::refresh_from_system() {
                     theme_changed();
@@ -683,6 +728,18 @@ impl win::Wnd for SinkHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_drives_that_come_or_go_count() {
+        let change = |event: u32, device_type: u32| {
+            let header = DEV_BROADCAST_HDR { dbch_size: size_of::<DEV_BROADCAST_HDR>() as u32, dbch_devicetype: device_type, dbch_reserved: 0 };
+            is_drive_change(event as WPARAM, &raw const header as LPARAM)
+        };
+        assert!(change(DBT_DEVICEARRIVAL, DBT_DEVTYP_DEVICEINTERFACE) && change(DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE));
+        assert!(change(DBT_DEVICEARRIVAL, DBT_DEVTYP_VOLUME) && change(DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_VOLUME));
+        assert!(!change(DBT_DEVICEARRIVAL, DBT_DEVTYP_PORT) && !change(DBT_DEVICEQUERYREMOVE, DBT_DEVTYP_VOLUME));
+        assert!(!is_drive_change(DBT_DEVNODES_CHANGED as WPARAM, 0) && !is_drive_change(DBT_DEVICEARRIVAL as WPARAM, 0));
+    }
 
     #[test]
     fn commands_from_any_command_line() {

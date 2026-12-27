@@ -143,20 +143,26 @@ fn scan_disk(number: i32, temperature_warning_c: i32, previous: Option<&Physical
         port_device: native::query_port_device(&device),
         size_bytes: size,
         media: resolve_media(&device, &identity, synthetic),
+        health_read_utc: UtcTime::now(),
         ..Default::default()
     };
     if synthetic {
         return Some(evaluate(disk, temperature_warning_c));
     }
-    // Health queries wake a spun-down drive, so a sleeping drive keeps its last readings.
+    // Health queries wake a spun-down drive.
     if !native::is_powered_on(&device) {
-        return Some(match previous.filter(|p| p.key() == disk.key()) {
-            Some(previous) => PhysicalDisk { number, port_device: disk.port_device, asleep: true, ..previous.clone() },
-            None => evaluate(PhysicalDisk { asleep: true, ..disk }, temperature_warning_c),
-        });
+        return Some(asleep(disk, previous, temperature_warning_c));
     }
     let disk = if identity.bus == BusType::Nvme { read_nvme_health(&device, disk) } else { read_ata_health(&device, disk) };
     Some(evaluate(disk, temperature_warning_c))
+}
+
+/// A sleeping drive keeps its last readings and their time, if it had any since the app started.
+fn asleep(disk: PhysicalDisk, previous: Option<&PhysicalDisk>, temperature_warning_c: i32) -> PhysicalDisk {
+    match previous.filter(|p| p.key() == disk.key()) {
+        Some(previous) => PhysicalDisk { number: disk.number, port_device: disk.port_device, asleep: true, ..previous.clone() },
+        None => evaluate(PhysicalDisk { asleep: true, health_read_utc: UtcTime::MIN, ..disk }, temperature_warning_c),
+    }
 }
 
 fn resolve_media(device: &Handle, identity: &DeviceIdentity, synthetic: bool) -> MediaKind {
@@ -383,10 +389,29 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_drive_keeps_its_readings_and_their_time() {
+        let now = UtcTime::from_parts(2026, 12, 26, 20, 0, 0);
+        let earlier = now.add_seconds(-3600.0);
+        let found = |serial: &str| PhysicalDisk { number: 4, model: "Example".into(), serial: serial.into(), port_device: "new port".into(), health_read_utc: now, ..Default::default() };
+        let read = evaluate(PhysicalDisk { number: 2, port_device: "old port".into(), health_supported: true, reallocated: Some(3), health_read_utc: earlier, ..found("S1") }, 60);
+
+        let known = asleep(found("S1"), Some(&read), 60);
+        assert!(known.asleep && known.health == HealthStatus::Caution && known.reallocated == Some(3));
+        assert_eq!((known.number, known.port_device.as_str(), known.health_read_utc), (4, "new port", earlier));
+        for previous in [None, Some(&read)] {
+            let unread = asleep(found("S2"), previous, 60);
+            assert!(unread.asleep && !unread.health_supported && unread.health == HealthStatus::Unknown);
+            assert!(unread.health_read_utc.is_min());
+            let still = asleep(found("S2"), Some(&unread), 60);
+            assert!(still.health_read_utc.is_min(), "nothing was read since");
+        }
+    }
+
+    #[test]
     fn scans_this_machine() {
         let snapshot = scan(60, &DriveSnapshot::default());
         assert!(!snapshot.volumes.is_empty());
-        assert!(snapshot.disks.iter().all(|d| d.number >= 0));
+        assert!(snapshot.disks.iter().all(|d| d.number >= 0 && (d.asleep || !d.health_read_utc.is_min())));
         for hidden in &snapshot.hidden_volumes {
             assert!(hidden.guid_path.starts_with(r"\\?\Volume{") && hidden.nt_device.starts_with(r"\Device\"), "{hidden:?}");
             assert!(!hidden.disk_numbers.is_empty() && snapshot.find_volume_by_guid(&hidden.guid_path).is_none(), "{hidden:?}");

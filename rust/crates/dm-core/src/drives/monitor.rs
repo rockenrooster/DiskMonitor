@@ -179,9 +179,14 @@ impl DriveMonitor {
         let mut alerts = Vec::new();
         self.inner.state.update_if(|state| {
             let before = (state.disks.clone(), state.volumes.clone());
-            for disk in &snapshot.disks {
+            let keys: Vec<String> = snapshot.disks.iter().map(|d| d.key()).collect();
+            for (disk, key) in snapshot.disks.iter().zip(&keys) {
                 if disk.health_supported && !disk.asleep {
-                    self.check_disk(disk, state, &mut alerts);
+                    // A dock can report one serial number for both its drives. Sharing one set of
+                    // counters, they would alert again at every poll.
+                    let shared = keys.iter().filter(|k| *k == key).count() > 1;
+                    let key = if shared { format!("{key}|#{}", disk.number) } else { key.clone() };
+                    self.check_disk(disk, key, state, &mut alerts);
                 }
             }
             for volume in &snapshot.volumes {
@@ -199,8 +204,7 @@ impl DriveMonitor {
         }
     }
 
-    fn check_disk(&self, disk: &PhysicalDisk, state: &mut PersistedState, alerts: &mut Vec<DiskEvent>) {
-        let key = disk.key();
+    fn check_disk(&self, disk: &PhysicalDisk, key: String, state: &mut PersistedState, alerts: &mut Vec<DiskEvent>) {
         let first_sight = !state.disks.contains_key(&key);
         let baseline: &mut DiskBaseline = state.disks.entry(key).or_default();
         let name = disk.display_name();
@@ -347,6 +351,21 @@ mod tests {
     use super::*;
     use crate::settings::AppSettings;
     use crate::state::PersistedState;
+
+    #[test]
+    fn drives_with_the_same_identity_alert_once() {
+        let state = Arc::new(StateStore::with_state(PersistedState::default(), false));
+        let store = Arc::new(EventStore::new(state.clone()));
+        let monitor = DriveMonitor::new(Arc::new(RwLock::new(AppSettings::default())), state.clone(), store.clone());
+        let bay = |number: i32, reallocated: i64| PhysicalDisk { number, model: "Dock".into(), serial: "0123".into(), health_supported: true, reallocated: Some(reallocated), ..Default::default() };
+        for _ in 0..3 {
+            monitor.detect_alerts(&DriveSnapshot { disks: vec![bay(3, 5), bay(4, 0)], ..Default::default() });
+        }
+        assert_eq!(store.snapshot().iter().map(|e| (e.rule_id.as_str(), e.disk_number)).collect::<Vec<_>>(), [("smart:existing", Some(3))]);
+        monitor.detect_alerts(&DriveSnapshot { disks: vec![bay(3, 5), bay(4, 1)], ..Default::default() });
+        assert_eq!(store.snapshot().iter().filter(|e| e.rule_id == "smart:reallocated").map(|e| e.disk_number).collect::<Vec<_>>(), [Some(4)]);
+        assert_eq!(state.read(|s| s.disks.keys().cloned().collect::<Vec<_>>()), ["Dock|0123|#3", "Dock|0123|#4"]);
+    }
 
     #[test]
     fn a_poll_that_finds_nothing_new_writes_nothing() {
