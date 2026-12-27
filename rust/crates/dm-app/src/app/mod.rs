@@ -218,6 +218,8 @@ pub struct TrayApp {
     dev: bool,
     logged_verbs: RefCell<HashSet<String>>,
     update_timer: Cell<usize>,
+    /// Fires when the current snooze runs out: nothing else happens at that moment.
+    snooze_timer: Cell<usize>,
     ipc: RefCell<Option<ipc::Listener>>,
     last_page: RefCell<String>,
     window_active: Arc<AtomicBool>,
@@ -242,6 +244,7 @@ impl TrayApp {
             dev,
             logged_verbs: RefCell::new(HashSet::new()),
             update_timer: Cell::new(0),
+            snooze_timer: Cell::new(0),
             ipc: RefCell::new(None),
             last_page: RefCell::new(services.settings().last_page.clone()),
             window_active: Arc::new(AtomicBool::new(false)),
@@ -315,6 +318,7 @@ impl TrayApp {
         }
         self.ipc.borrow_mut().take();
         win::kill_timer(self.update_timer.replace(0));
+        win::kill_timer(self.snooze_timer.replace(0));
         self.services.shutdown();
         win::destroy(self.sink.get());
         unsafe { PostQuitMessage(0) };
@@ -425,6 +429,7 @@ impl TrayApp {
         if self.exiting.get() {
             return;
         }
+        self.arm_snooze_timer();
         let (badge, tooltip) = self.tray_state();
         let text: String = tooltip.chars().take(127).collect();
         let mut data = self.icon_data();
@@ -448,6 +453,17 @@ impl TrayApp {
         }
         if let Some(previous) = previous.filter(|p| !p.is_null()) {
             unsafe { DestroyIcon(previous) };
+        }
+    }
+
+    /// Refreshes the icon and the window half a second after the current snooze ends.
+    fn arm_snooze_timer(&self) {
+        win::kill_timer(self.snooze_timer.replace(0));
+        let left = self.services.notifier.snooze_until_utc().seconds_since(time::now());
+        if left > 0.0 {
+            // The longest a timer runs; one that ends early arms the next.
+            let ms = ((left + 0.5) * 1000.0).min(0x7FFF_FFFF as f64) as u32;
+            self.snooze_timer.set(win::set_timer(ms, false, || changed(reason::SNOOZE)));
         }
     }
 
@@ -605,6 +621,9 @@ impl win::Wnd for SinkHandler {
             WM_POWERBROADCAST => {
                 if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
                     with_app(|app| app.services.on_resume());
+                    // Timers do not count the time asleep, so the snooze may have run out meanwhile:
+                    // this updates the window and the tray, which arms its timer again.
+                    changed(reason::SNOOZE);
                 }
                 Some(1)
             }

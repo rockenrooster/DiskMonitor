@@ -88,10 +88,22 @@ struct Suppression {
 
 struct Inner {
     recent: HashMap<String, RepeatEntry>,
-    shown_times: VecDeque<UtcTime>,
+    /// When the toasts of the last minute were shown, and their tiers.
+    shown_times: VecDeque<(UtcTime, Tier)>,
     suppressions: Vec<Suppression>,
     last_burst_notice: UtcTime,
     snooze_until: UtcTime,
+}
+
+/// What happens to an event that may notify.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Decision {
+    /// Its toast shows; `repeats` earlier ones were held back since the problem's last toast.
+    Show { repeats: i64 },
+    /// Too many toasts in a minute: one notice says so instead.
+    BurstNotice,
+    /// Nothing shows; it counts towards the problem's next toast.
+    HoldBack,
 }
 
 pub type PostToUi = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
@@ -215,44 +227,18 @@ impl NotificationService {
             return;
         }
         let coalesce_minutes = self.settings.read().map_or(15, |s| s.coalesce_minutes);
-        let mut repeats = 0;
-        let mut burst = false;
-        {
+        let decision = {
             let mut inner = self.lock();
             let now = UtcTime::now();
             if time::now() < inner.snooze_until || is_suppressed(&mut inner, item, now) {
                 return;
             }
-            let group_key = item.group_key();
-            if let Some(entry) = inner.recent.get_mut(&group_key) {
-                if coalesce_minutes > 0 && now.0 - entry.last_shown.0 < coalesce_minutes as i64 * TICKS_PER_MINUTE {
-                    entry.suppressed += 1;
-                    return;
-                }
-                repeats = entry.suppressed;
-                entry.suppressed = 0;
-                entry.last_shown = now;
-            } else {
-                if inner.recent.len() > 512 {
-                    inner.recent.retain(|_, entry| now.0 - entry.last_shown.0 <= 6 * TICKS_PER_HOUR);
-                }
-                inner.recent.insert(group_key, RepeatEntry { last_shown: now, suppressed: 0 });
-            }
-            while inner.shown_times.front().is_some_and(|&t| now.0 - t.0 > TICKS_PER_MINUTE) {
-                inner.shown_times.pop_front();
-            }
-            if inner.shown_times.len() >= MAX_TOASTS_PER_MINUTE {
-                if now.0 - inner.last_burst_notice.0 < BURST_NOTICE_INTERVAL {
-                    return;
-                }
-                inner.last_burst_notice = now;
-                burst = true;
-            } else {
-                inner.shown_times.push_back(now);
-            }
-        }
-        if burst {
-            self.show(ToastRequest {
+            decide(&mut inner, &item.group_key(), item.tier, coalesce_minutes, now)
+        };
+        match decision {
+            Decision::HoldBack => {}
+            Decision::Show { repeats } => self.show(build_event_toast(item, repeats, options)),
+            Decision::BurstNotice => self.show(ToastRequest {
                 title: strings::TOAST_BURST_TITLE.into(),
                 line1: strings::TOAST_BURST_LINE1.into(),
                 line2: strings::TOAST_BURST_LINE2.into(),
@@ -263,10 +249,8 @@ impl NotificationService {
                 tag: Some("burst".into()),
                 tier: Some(item.tier),
                 ..Default::default()
-            });
-            return;
+            }),
         }
-        self.show(build_event_toast(item, repeats, options));
     }
 
     /// One summary toast for problems logged while the app was not running.
@@ -447,6 +431,36 @@ pub fn is_within_quiet_hours(start: i32, end: i32, now: i32) -> bool {
     if start < end { now >= start && now < end } else { now >= start || now < end }
 }
 
+/// Whether a problem (`group_key`) notifies now, and the bookkeeping that goes with the answer. Only
+/// toasts at least as urgent count against the limit, so a run of warnings never hides a failing
+/// drive. What is held back was not shown: the problem's next toast is no repeat of it, and says how
+/// many came before.
+fn decide(inner: &mut Inner, group_key: &str, tier: Tier, coalesce_minutes: i32, now: UtcTime) -> Decision {
+    // After the clock is set back these times lie in the future; they count as long ago.
+    let within = |since: UtcTime, ticks: i64| (0..ticks).contains(&(now.0 - since.0));
+    let Inner { recent, shown_times, last_burst_notice, .. } = inner;
+    if recent.len() > 512 && !recent.contains_key(group_key) {
+        recent.retain(|_, entry| entry.suppressed > 0 || within(entry.last_shown, 6 * TICKS_PER_HOUR));
+    }
+    let entry = recent.entry(group_key.to_string()).or_insert(RepeatEntry { last_shown: UtcTime::MIN, suppressed: 0 });
+    if within(entry.last_shown, coalesce_minutes as i64 * TICKS_PER_MINUTE) {
+        entry.suppressed += 1;
+        return Decision::HoldBack;
+    }
+    shown_times.retain(|(shown, _)| within(*shown, TICKS_PER_MINUTE));
+    if shown_times.iter().filter(|(_, shown)| *shown >= tier).count() >= MAX_TOASTS_PER_MINUTE {
+        entry.suppressed += 1;
+        if within(*last_burst_notice, BURST_NOTICE_INTERVAL) {
+            return Decision::HoldBack;
+        }
+        *last_burst_notice = now;
+        return Decision::BurstNotice;
+    }
+    shown_times.push_back((now, tier));
+    entry.last_shown = now;
+    Decision::Show { repeats: std::mem::take(&mut entry.suppressed) }
+}
+
 fn is_suppressed(inner: &mut Inner, item: &DiskEvent, now: UtcTime) -> bool {
     inner.suppressions.retain(|s| s.until > now);
     inner.suppressions.iter().any(|s| {
@@ -559,6 +573,86 @@ mod tests {
         assert!(!is_within_quiet_hours(22 * 60, 7 * 60, 7 * 60));
         assert!(!is_within_quiet_hours(600, 600, 600));
         assert!(is_within_quiet_hours(60, 120, 90));
+    }
+
+    fn quiet_minute() -> Inner {
+        Inner { recent: HashMap::new(), shown_times: VecDeque::new(), suppressions: Vec::new(), last_burst_notice: UtcTime::MIN, snooze_until: UtcTime::MIN }
+    }
+
+    fn at(seconds: f64) -> UtcTime {
+        UtcTime::from_parts(2026, 12, 26, 12, 0, 0).add_seconds(seconds)
+    }
+
+    const SHOWN: Decision = Decision::Show { repeats: 0 };
+
+    #[test]
+    fn warnings_never_hold_back_a_critical_problem() {
+        let mut inner = quiet_minute();
+        for i in 0..4 {
+            assert_eq!(decide(&mut inner, &format!("medium-{i}"), Tier::Medium, 15, at(i as f64)), SHOWN);
+        }
+        assert_eq!(decide(&mut inner, "bad-block", Tier::Critical, 15, at(5.0)), SHOWN);
+        // The Critical toast counts against the lower tiers as well as against its own.
+        assert_ne!(decide(&mut inner, "medium-4", Tier::Medium, 15, at(6.0)), SHOWN);
+        for i in 0..3 {
+            assert_eq!(decide(&mut inner, &format!("critical-{i}"), Tier::Critical, 15, at(7.0)), SHOWN);
+        }
+        assert_ne!(decide(&mut inner, "critical-3", Tier::Critical, 15, at(8.0)), SHOWN, "the limit holds within a tier");
+    }
+
+    #[test]
+    fn a_burst_gives_one_notice_in_five_minutes() {
+        let mut inner = quiet_minute();
+        for i in 0..4 {
+            assert_eq!(decide(&mut inner, &format!("medium-{i}"), Tier::Medium, 15, at(0.0)), SHOWN);
+        }
+        assert_eq!(decide(&mut inner, "medium-4", Tier::Medium, 15, at(1.0)), Decision::BurstNotice);
+        assert_eq!(decide(&mut inner, "medium-5", Tier::Medium, 15, at(2.0)), Decision::HoldBack);
+        // Another burst while the notice is recent stays quiet; a later one is told again.
+        for (start, expected) in [(240.0, Decision::HoldBack), (400.0, Decision::BurstNotice)] {
+            for i in 0..4 {
+                assert_eq!(decide(&mut inner, &format!("burst-{start}-{i}"), Tier::Medium, 15, at(start)), SHOWN);
+            }
+            assert_eq!(decide(&mut inner, &format!("burst-{start}-4"), Tier::Medium, 15, at(start + 1.0)), expected);
+        }
+    }
+
+    #[test]
+    fn a_held_back_problem_shows_afterwards_with_its_count() {
+        let mut inner = quiet_minute();
+        for i in 0..4 {
+            decide(&mut inner, &format!("medium-{i}"), Tier::Medium, 15, at(0.0));
+        }
+        assert_eq!(decide(&mut inner, "late", Tier::Medium, 15, at(1.0)), Decision::BurstNotice);
+        assert_eq!(decide(&mut inner, "late", Tier::Medium, 15, at(2.0)), Decision::HoldBack);
+        // Not shown yet, so the repeat window (15 minutes) has not started.
+        assert_eq!(decide(&mut inner, "late", Tier::Medium, 15, at(90.0)), Decision::Show { repeats: 2 });
+        assert_eq!(decide(&mut inner, "late", Tier::Medium, 15, at(91.0)), Decision::HoldBack, "now it is a repeat");
+        assert_eq!(decide(&mut inner, "late", Tier::Medium, 15, at(91.0 + 15.0 * 60.0)), Decision::Show { repeats: 1 });
+        assert_eq!(decide(&mut inner, "late", Tier::Medium, 0, at(92.0 + 15.0 * 60.0)), SHOWN, "repeats are not combined");
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_silence_problems() {
+        let mut inner = quiet_minute();
+        for i in 0..4 {
+            decide(&mut inner, &format!("medium-{i}"), Tier::Medium, 15, at(5.0 * 3600.0));
+        }
+        assert_eq!(decide(&mut inner, "medium-0", Tier::Medium, 15, at(0.0)), SHOWN);
+    }
+
+    #[test]
+    fn pruning_keeps_what_was_held_back() {
+        let mut inner = quiet_minute();
+        for i in 0..4 {
+            decide(&mut inner, &format!("medium-{i}"), Tier::Medium, 15, at(0.0));
+        }
+        decide(&mut inner, "late", Tier::Medium, 15, at(1.0));
+        for i in 0..600 {
+            decide(&mut inner, &format!("critical-{i}"), Tier::Critical, 15, at(60.0 * i as f64));
+        }
+        assert!(inner.recent.len() < 600, "problems shown hours ago are forgotten");
+        assert_eq!(decide(&mut inner, "late", Tier::Medium, 15, at(60.0 * 700.0)), Decision::Show { repeats: 1 });
     }
 
     #[test]

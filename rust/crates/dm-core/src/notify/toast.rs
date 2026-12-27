@@ -1,6 +1,7 @@
 //! Shows Windows toast notifications by calling the WinRT notification interfaces through their COM
 //! vtables, as the C# app did, so no WinRT projection is needed for a handful of calls. Every
-//! function returns an HRESULT; negative means failure. Call from the UI thread (COM initialized).
+//! function returns an HRESULT; negative means failure. Call from the UI thread; the first call
+//! initializes COM there (the app usually runs without a window, so nothing else has done it).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -97,6 +98,7 @@ fn check(hr: HRESULT) -> Result<(), HRESULT> {
 }
 
 fn factory(class_name: &str, iid: &GUID) -> Result<Com, HRESULT> {
+    crate::win::shell::ensure_com();
     let class_id = Text::new(class_name)?;
     let mut out = null_mut();
     check(unsafe { RoGetActivationFactory(class_id.0, iid, &mut out) })?;
@@ -104,6 +106,7 @@ fn factory(class_name: &str, iid: &GUID) -> Result<Com, HRESULT> {
 }
 
 fn activate(class_name: &str) -> Result<Com, HRESULT> {
+    crate::win::shell::ensure_com();
     let class_id = Text::new(class_name)?;
     let mut out = null_mut();
     check(unsafe { RoActivateInstance(class_id.0, &mut out) })?;
@@ -211,5 +214,19 @@ pub fn query_setting(app_id: &str) -> ToastSetting {
         Ok(3) => ToastSetting::DisabledByGroupPolicy,
         Ok(4) => ToastSetting::DisabledByManifest,
         _ => ToastSetting::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_that_never_used_com_can_activate() {
+        // The tray app shows toasts from a UI thread that may never have created a control.
+        let activated = std::thread::spawn(|| activate("Windows.Data.Xml.Dom.XmlDocument").map(|_| ())).join().unwrap();
+        assert_eq!(activated, Ok(()));
+        let found = std::thread::spawn(|| factory("Windows.UI.Notifications.ToastNotification", &TOAST_FACTORY_ID).map(|_| ())).join().unwrap();
+        assert_eq!(found, Ok(()));
     }
 }
