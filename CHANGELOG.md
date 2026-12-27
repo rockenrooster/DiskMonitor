@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add upcoming user-visible changes here before tagging a release.
+
+## 2.1.0.1 - 2026-12-27
+
 - Notifications reach you again. In 2.1.0.0, Windows rejected every one of them until Disk Monitor's window had been opened once, so a copy that had only started with Windows stayed silent.
 - A running repair is never cut short. Until now it stopped half-way when Disk Monitor exited, updated itself or crashed, which can damage a volume. While a repair runs, Disk Monitor also asks Windows to wait before shutting down.
 - Warnings no longer hold back the notification of a critical problem, and a notification says how many earlier ones were held back.
