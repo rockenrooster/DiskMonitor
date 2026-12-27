@@ -503,6 +503,20 @@ pub const CHECK_DISK_NO_ROUTINE: &str = "No routine scans";
 pub fn tile_plus24(n: i64) -> String {
     if n == 0 { "None in 24 h".into() } else { format!("+{} in 24 h", number(n)) }
 }
+// What screen readers call the cards and tiles of the Overview.
+pub fn drives_card_name(ok: i64, total: i64) -> String {
+    let state = if total == 0 { DRIVES_NONE_REPORT.to_string() } else { drives_of_healthy(ok, total) + DRIVES_HEALTHY_SUFFIX };
+    format!("{PAGE_DRIVES}: {state}")
+}
+pub fn events_card_name(unread: i64) -> String {
+    format!("{PAGE_EVENTS}: {}{EVENTS_UNREAD_SUFFIX}", number(unread))
+}
+pub fn check_disk_card_name(last: Option<&str>) -> String {
+    format!("{PAGE_CHECK_DISK}: {}", last.unwrap_or(CHECK_DISK_NEVER_SCANNED))
+}
+pub fn tile_name(tier: Tier, unread: i64, last_day: i64) -> String {
+    format!("{}: {}{EVENTS_UNREAD_SUFFIX}, {}", tier_name(tier), number(unread), tile_plus24(last_day))
+}
 pub fn drive_row_name(name: &str, letters: &str) -> String {
     if letters.is_empty() { name.to_string() } else { format!("{name} ({letters})") }
 }
@@ -594,6 +608,8 @@ pub fn showing_of(shown: i64, total: i64) -> String {
 }
 pub const CLEAR_FILTERS: &str = "Clear filters";
 pub const SEARCH_EVENTS: &str = "Search events";
+pub const EVENTS_SEARCH_TIP: &str = "Search events (Ctrl+F)";
+pub const TOAST_EVENT_GONE: &str = "That event is no longer in the history";
 pub const NO_DRIVE: &str = "No drive";
 pub fn row_device(device: &str, source: &str, event_id: i32) -> String {
     format!("{device}{SEPARATOR}{source} {event_id}")

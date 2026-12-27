@@ -377,14 +377,17 @@ pub struct Graphics {
 }
 
 impl Graphics {
+    /// Draws through a device context, as everything did once; the tests compare with it.
+    #[cfg(test)]
     pub fn from_hdc(hdc: HDC) -> Graphics {
         let mut g = null_mut();
         unsafe { GdipCreateFromHDC(hdc, &mut g) };
         Graphics { raw: g, offset: (0.0, 0.0), clip: None, canvas: None }
     }
 
-    /// Draws on the canvas's pixels themselves. Through the device context the result is the same, but
-    /// every shape goes through the kernel and takes several times as long. The canvas must outlive it.
+    /// Draws on the canvas's pixels themselves. Through its device context the result would be the same,
+    /// but every shape would go through the kernel and take several times as long. The canvas must outlive
+    /// it.
     pub fn on_canvas(canvas: Canvas) -> Graphics {
         let (mut raw, mut g) = (null_mut(), null_mut());
         unsafe {

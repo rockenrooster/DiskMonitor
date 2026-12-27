@@ -39,6 +39,9 @@ const UPDATE_INTERVAL_MS: u32 = 24 * 60 * 60 * 1000;
 const UPDATE_RETRY_MS: u32 = 60 * 60 * 1000;
 /// Windows announces one drive in several steps, and a new one needs a moment before it answers.
 const DEVICES_SETTLE_MS: u32 = 3_000;
+/// The taskbar may not be there yet: at sign-in, or while Explorer starts again.
+const TRAY_RETRY_MS: u32 = 2_000;
+const TRAY_RETRIES: u32 = 30;
 const WM_APP_TRAY: u32 = WM_APP + 20;
 const TRAY_ID: u32 = 1;
 
@@ -240,6 +243,9 @@ pub struct TrayApp {
     disk_notices: Cell<HDEVNOTIFY>,
     /// Runs since a disk or volume came or went last; its end reads the drives again.
     devices_timer: Cell<usize>,
+    /// Runs until the next attempt to add the tray icon, and how many there were.
+    tray_timer: Cell<usize>,
+    tray_tries: Cell<u32>,
     tray_icon: Cell<HICON>,
     shown_badge: Cell<Option<TrayBadge>>,
     tray_text: RefCell<String>,
@@ -268,6 +274,8 @@ impl TrayApp {
             holds_shutdown: Cell::new(false),
             disk_notices: Cell::new(std::ptr::null_mut()),
             devices_timer: Cell::new(0),
+            tray_timer: Cell::new(0),
+            tray_tries: Cell::new(0),
             tray_icon: Cell::new(std::ptr::null_mut()),
             shown_badge: Cell::new(None),
             tray_text: RefCell::new(String::new()),
@@ -341,6 +349,7 @@ impl TrayApp {
         win::kill_timer(self.update_timer.replace(0));
         win::kill_timer(self.snooze_timer.replace(0));
         win::kill_timer(self.devices_timer.replace(0));
+        win::kill_timer(self.tray_timer.replace(0));
         unsafe { UnregisterDeviceNotification(self.disk_notices.replace(std::ptr::null_mut())) };
         self.services.shutdown();
         win::destroy(self.sink.get());
@@ -462,14 +471,44 @@ impl TrayApp {
         data
     }
 
+    /// Adds the icon: at the start, and when Explorer has started again.
     fn add_tray_icon(&self) {
-        self.shown_badge.set(None);
-        self.tray_text.borrow_mut().clear();
+        self.tray_tries.set(0);
+        self.try_add_tray_icon();
+        self.update_tray();
+    }
+
+    /// False when the taskbar did not take the icon; another attempt is planned then.
+    fn try_add_tray_icon(&self) -> bool {
+        win::kill_timer(self.tray_timer.replace(0));
         let mut data = self.icon_data();
         data.uFlags = NIF_MESSAGE;
         data.uCallbackMessage = WM_APP_TRAY;
-        unsafe { Shell_NotifyIconW(NIM_ADD, &data) };
-        self.update_tray();
+        // An attempt that timed out can have worked after all: then the icon is there to be changed.
+        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) != 0 || Shell_NotifyIconW(NIM_MODIFY, &data) != 0 };
+        if added {
+            self.tray_tries.set(0);
+            self.shown_badge.set(None);
+            self.tray_text.borrow_mut().clear();
+        } else {
+            self.retry_tray_icon();
+        }
+        added
+    }
+
+    fn retry_tray_icon(&self) {
+        let tries = self.tray_tries.get();
+        if tries >= TRAY_RETRIES || self.tray_timer.get() != 0 {
+            return;
+        }
+        self.tray_tries.set(tries + 1);
+        self.tray_timer.set(win::set_timer(TRAY_RETRY_MS, false, || {
+            with_app(|app| {
+                if app.try_add_tray_icon() {
+                    app.update_tray();
+                }
+            });
+        }));
     }
 
     fn delete_tray_icon(&self) {
@@ -500,8 +539,8 @@ impl TrayApp {
             data.uFlags |= NIF_ICON;
             self.shown_badge.set(Some(badge));
         }
-        if data.uFlags != 0 {
-            unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+        if data.uFlags != 0 && unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) } == 0 {
+            self.retry_tray_icon(); // the icon is gone, or was never there
         }
         if let Some(previous) = previous.filter(|p| !p.is_null()) {
             unsafe { DestroyIcon(previous) };

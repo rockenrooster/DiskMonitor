@@ -411,9 +411,6 @@ impl KitControl for DriveCard {
         let t = k.t();
         let s = k.sc();
         let (width, height) = (k.width() as f32, k.height() as f32);
-        if matches!(disk.health, HealthStatus::Caution | HealthStatus::Bad) {
-            draw::fill_rounded(g, RectF::new(0.0, 12.0 * s, 3.0 * s, height - 24.0 * s), 1.5 * s, t.health_colors(disk.health).1);
-        }
         let mut y = 16.0 * s;
         draw::icon(g, IconName::Drive, 16.0 * s, y + 4.0 * s, 20, dpi, t.text2);
         let badge = badges::health_width(disk.health, dpi);
@@ -505,6 +502,11 @@ impl KitControl for DriveCard {
         let checked = strings::health_checked(self.checked_utc.get());
         let checked_text = if self.event_count.get() > 0 { format!("{checked}{}", strings::SEPARATOR) } else { checked };
         draw::text(g, &checked_text, &k.font(FontRole::Caption), 16.0 * s, footer, t.text2);
+
+        // Last, or the header of the volumes would cover a part of it.
+        if matches!(disk.health, HealthStatus::Caution | HealthStatus::Bad) {
+            draw::fill_rounded(g, RectF::new(0.0, 12.0 * s, 3.0 * s, height - 24.0 * s), 1.5 * s, t.health_colors(disk.health).1);
+        }
     }
 
     fn on_mouse_move(&self, x: i32, y: i32) {

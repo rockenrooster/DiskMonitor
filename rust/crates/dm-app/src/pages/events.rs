@@ -186,6 +186,7 @@ pub fn with_page(action: impl FnOnce(&Rc<EventsPage>)) {
 pub struct EventsPage {
     base: PageBase,
     refresh: Rc<Button>,
+    find: Rc<Button>,
     export: Rc<Button>,
     mark_all: Rc<Button>,
     all: Rc<Chip>,
@@ -215,6 +216,8 @@ pub struct EventsPage {
     disk: Cell<Option<i32>>,
     search_text: RefCell<String>,
     pending_rows: RefCell<Option<Vec<Row>>>,
+    /// The event a notification asked for before the history was read. It opens when it arrives.
+    wanted: RefCell<Option<String>>,
     narrow: Cell<bool>,
     me: Weak<EventsPage>,
 }
@@ -229,6 +232,8 @@ impl EventsPage {
     pub fn create(services: &Arc<AppServices>, nav: &Nav, parent: HWND) -> Rc<dyn Page> {
         let refresh = Button::icon_button(IconName::Refresh, strings::EVENTS_REFRESH_TIP, ButtonVariant::Subtle);
         refresh.kit().set_tooltip(Some(strings::EVENTS_REFRESH_TIP));
+        let find = Button::icon_button(IconName::Search, strings::EVENTS_SEARCH_TIP, ButtonVariant::Subtle);
+        find.kit().set_tooltip(Some(strings::EVENTS_SEARCH_TIP));
         let export = Button::new(strings::EVENTS_EXPORT, ButtonVariant::Secondary);
         export.set_icon(Some(IconName::Report));
         let mark_all = Button::new(strings::EVENTS_MARK_ALL_READ, ButtonVariant::Secondary);
@@ -247,6 +252,7 @@ impl EventsPage {
         let page = Rc::new_cyclic(|me: &Weak<EventsPage>| EventsPage {
             base: PageBase::new(services, nav),
             refresh,
+            find,
             export,
             mark_all,
             all: chip(strings::CHIP_ALL, None),
@@ -276,6 +282,7 @@ impl EventsPage {
             disk: Cell::new(None),
             search_text: RefCell::new(String::new()),
             pending_rows: RefCell::new(None),
+            wanted: RefCell::new(None),
             narrow: Cell::new(false),
             me: me.clone(),
         });
@@ -300,6 +307,9 @@ impl EventsPage {
             let services = services.clone();
             self.refresh.on_click.set(move || services.monitor.reload());
         }
+        self.find.on_click.set(on(|p| {
+            p.focus_search();
+        }));
         self.export.on_click.set(on(|p| p.export(p.filtered_events())));
         self.mark_all.on_click.set(on(|p| p.mark_all_read()));
         self.all.on_toggled.set(on(|p| {
@@ -724,7 +734,7 @@ impl EventsPage {
         let services = self.services();
         self.mark_all.kit().set_enabled(services.events.unread().total() > 0);
         let empty = self.rows.borrow().iter().all(|r| r.as_any().downcast_ref::<SummaryRow>().is_some());
-        let loading = services.monitor.is_loading() && self.total.get() == 0;
+        let loading = !services.history_loaded() && self.total.get() == 0;
         self.list.loading.set(loading);
         self.empty.kit().set_visible(empty && !loading);
         if empty && !loading {
@@ -938,6 +948,11 @@ impl EventsPage {
         let Some(group) = group else {
             self.list.clear_selection();
             self.close_drawer(true);
+            if self.services().history_loaded() {
+                self.base.nav.show_toast(InAppToast::new(Some(Level::Low), strings::TOAST_EVENT_GONE, None));
+            } else {
+                *self.wanted.borrow_mut() = Some(key.to_string());
+            }
             return;
         };
         let index = self.list.index_of_key(group.group_id());
@@ -945,7 +960,16 @@ impl EventsPage {
         self.open_drawer(&group);
     }
 
+    /// Opens the wanted event once it is there, or says so once it cannot come any more.
+    fn show_wanted(&self) {
+        let ready = self.wanted.borrow().as_ref().is_some_and(|key| self.services().history_loaded() || self.services().events.snapshot().iter().any(|e| e.key == *key));
+        if ready && let Some(key) = self.wanted.take() {
+            self.show_event(&key);
+        }
+    }
+
     fn open_drawer(&self, group: &Rc<EventGroup>) {
+        self.wanted.take(); // the user went on to another event
         self.services().events.mark_read(group.events.iter().map(|e| e.as_ref()));
         self.drawer.show(group.clone(), self.services().drives.current());
         self.base.nav.show_drawer(self.drawer.clone() as Rc<dyn Drawer>);
@@ -1139,9 +1163,12 @@ impl EventsPage {
     }
 
     fn mark_selected_read(&self) {
-        let events = self.selected_events();
         let services = self.services().clone();
         let before = services.events.read_view();
+        let events: Vec<EventRef> = self.selected_events().into_iter().filter(|e| before.is_unread(e)).collect();
+        if events.is_empty() {
+            return;
+        }
         services.events.mark_read(events.iter().map(|e| e.as_ref()));
         let undo: Rc<dyn Fn()> = Rc::new(move || services.events.restore_read_state(before.clone()));
         let action = undo.clone();
@@ -1297,13 +1324,14 @@ impl Page for EventsPage {
     }
 
     fn toolbar(&self) -> Vec<Rc<Button>> {
-        vec![self.refresh.clone(), self.export.clone(), self.mark_all.clone()]
+        vec![self.refresh.clone(), self.find.clone(), self.export.clone(), self.mark_all.clone()]
     }
 
     fn refresh_data(&self, reasons: u32) {
         use super::reason;
         if reasons & (reason::EVENTS | reason::SETTINGS | reason::DRIVES | reason::MONITOR) != 0 {
             self.apply(true);
+            self.show_wanted();
         }
     }
 
@@ -1330,6 +1358,7 @@ impl Page for EventsPage {
         match argument {
             NavArg::EventKey(key) => self.show_event(&key),
             NavArg::Filter(filter) => {
+                self.wanted.take();
                 self.clear_filters(false);
                 if let Some(tiers) = filter.tiers {
                     self.tiers.borrow_mut().extend(tiers);
@@ -1347,13 +1376,19 @@ impl Page for EventsPage {
     }
 
     fn deactivate(&self) {
+        self.wanted.take();
         self.close_drawer(false);
     }
 
     fn arrange(&self, width: i32, viewport_height: i32) -> i32 {
         let k = self.k();
         let s28 = k.s(28);
-        let narrow = width < k.s(760);
+        // The kinds as chips and the grouping as buttons, if both rows have the room.
+        let gap = k.s(8);
+        let chips: i32 = [&self.all].into_iter().chain(&self.tier_chips).chain(&self.kind_chips).map(|chip| chip.preferred_width() + gap).sum();
+        let drops: i32 = [&self.drive, &self.show, &self.range, &self.repeats].into_iter().map(|drop| drop.preferred_width(k.s(96)) + gap).sum();
+        let grouping = draw::text_width(strings::GROUP_BY, &k.font(FontRole::Body)) + gap + self.group.preferred_width();
+        let narrow = width < k.s(760) || chips + k.s(9) + k.s(8) - gap > width || drops + grouping > width;
         self.narrow.set(narrow);
         let mut x = 0;
         for chip in [&self.all].into_iter().chain(self.tier_chips.iter()) {
@@ -1361,6 +1396,7 @@ impl Page for EventsPage {
             chip.kit().set_bounds(x, 0, w, s28);
             x += w + k.s(8);
         }
+        let chips_end = x;
         self.frame.divider_x.set(if narrow { -1 } else { x });
         x += k.s(9) + k.s(8);
         for chip in &self.kind_chips {
@@ -1369,7 +1405,7 @@ impl Page for EventsPage {
             chip.kit().set_bounds(x, 0, w, s28);
             x += w + k.s(8);
         }
-        let y = k.s(40);
+        let mut y = k.s(40);
         x = 0;
         self.kind_drop.kit().set_visible(narrow);
         let mut drops = vec![&self.drive, &self.show, &self.range, &self.repeats];
@@ -1378,22 +1414,33 @@ impl Page for EventsPage {
         }
         for drop in drops {
             let w = drop.preferred_width(k.s(96));
+            if x > 0 && x + w > width {
+                x = 0;
+                y += k.s(40);
+            }
             drop.kit().set_bounds(x, y, w, s28);
             x += w + k.s(8);
         }
         self.group.kit().set_visible(!narrow);
         self.group_drop.kit().set_visible(narrow);
         if narrow {
-            // When the drop-downs fill the second row, the grouping drop-down moves to the right
-            // end of the first row, which the kind chips have left.
-            let group_width = self.group_drop.preferred_width(k.s(96));
-            let group_y = if x + group_width > width { 0 } else { y };
-            self.group_drop.kit().set_bounds(width - group_width, group_y, group_width, s28);
+            // When the drop-downs fill their row, the grouping drop-down moves to the right end of the
+            // first row, which the kind chips have left. If the tiers fill that, it gets a row of its own.
+            let w = self.group_drop.preferred_width(k.s(96));
+            let (group_x, group_y) = if x + w <= width {
+                (width - w, y)
+            } else if chips_end + w <= width {
+                (width - w, 0)
+            } else {
+                y += k.s(40);
+                (0, y)
+            };
+            self.group_drop.kit().set_bounds(group_x, group_y, w, s28);
         } else {
             let w = self.group.preferred_width();
             self.group.kit().set_bounds(width - w, y, w, s28);
         }
-        let list_top = k.s(80);
+        let list_top = y + k.s(40);
         self.frame.kit.set_bounds(0, list_top, width, k.s(200).max(viewport_height - list_top));
         self.frame.on_layout();
         viewport_height.max(list_top + k.s(200))

@@ -1468,9 +1468,10 @@ impl AboutCard {
         self.links[0].on_click.set(|| super::open(REPOSITORY_URL));
         self.links[1].on_click.set(|| super::open(RELEASES_URL));
         self.links[2].on_click.set(|| {
+            // A portable copy has no such file, and a PC may have no program for it.
             let notices = paths::exe_path().with_file_name("THIRD-PARTY-NOTICES.md");
-            if notices.is_file() {
-                super::open(&notices.to_string_lossy());
+            if !(notices.is_file() && super::try_open(&notices.to_string_lossy())) {
+                super::open(&format!("{REPOSITORY_URL}/blob/main/installer/THIRD-PARTY-NOTICES.md"));
             }
         });
     }
@@ -1594,8 +1595,7 @@ impl KitControl for SectionList {
     }
 
     fn on_click(&self) {
-        let (sx, sy) = win::cursor_pos();
-        let (_, y) = win::screen_to_client(self.kit.hwnd(), sx, sy);
+        let (_, y) = self.kit.click_point();
         let index = y / self.kit.s(36);
         if index >= 0
             && (index as usize) < SECTION_KEYS.len()

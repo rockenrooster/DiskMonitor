@@ -176,10 +176,13 @@ pub fn metric_tile(g: &mut Graphics, r: RectF, label: &str, value: &str, flagged
 }
 
 /// Usage bar: progress-bar anatomy, track Stroke; fill StrokeStrong normally, MedFill at 90 % used
-/// or more, HighFill below the low-space threshold. Free space is always written beside it.
+/// or more, HighFill below the low-space threshold. Free space is always written beside it. In high
+/// contrast these all are the colour of the track, so the fill is Accent.
 pub fn usage_bar(g: &mut Graphics, r: RectF, used_fraction: f64, free_percent: f64, low_space_percent: i32) {
     let t = theme::tokens();
-    let fill = if low_space_percent > 0 && free_percent < low_space_percent as f64 {
+    let fill = if t.is_high_contrast {
+        t.accent
+    } else if low_space_percent > 0 && free_percent < low_space_percent as f64 {
         t.high_fill
     } else if used_fraction >= 0.9 {
         t.med_fill

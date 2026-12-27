@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
@@ -138,6 +139,8 @@ struct Inner {
     /// logged between the two have been reported.
     missed_since: Mutex<Option<UtcTime>>,
     load: Mutex<Load>,
+    /// Both logs were read once, or at least tried.
+    loaded: AtomicBool,
     read_error: Mutex<Option<String>>,
     disposed: (Mutex<bool>, Condvar),
     on_event: Mutex<Option<EventCallback>>,
@@ -169,6 +172,7 @@ impl EventLogMonitor {
                 started_utc: Mutex::new(UtcTime::MIN),
                 missed_since: Mutex::new(None),
                 load: Mutex::default(),
+                loaded: AtomicBool::new(false),
                 read_error: Mutex::new(None),
                 disposed: (Mutex::new(false), Condvar::new()),
                 on_event: Mutex::new(None),
@@ -199,6 +203,11 @@ impl EventLogMonitor {
 
     pub fn is_loading(&self) -> bool {
         lock(&self.inner.load).running
+    }
+
+    /// True once the history was read for the first time: what is not in the list then is not in the logs.
+    pub fn has_loaded(&self) -> bool {
+        self.inner.loaded.load(Ordering::Acquire)
     }
 
     /// Why problems may go unnoticed: a log that is not watched, else one that could not be read.
@@ -297,6 +306,7 @@ fn load_history(inner: &Arc<Inner>) {
     loop {
         raise_status(inner);
         read_history(inner);
+        inner.loaded.store(true, Ordering::Release);
         if !lock(&inner.load).end_pass() {
             break;
         }
@@ -733,9 +743,10 @@ mod tests {
     fn reads_the_real_system_log() {
         let monitor = monitor(UtcTime::MIN);
         // History only (no subscriptions): it must finish without errors on any machine.
+        assert!(!monitor.has_loaded());
         load_history(&monitor.inner);
         assert!(monitor.last_error().is_none(), "{:?}", monitor.last_error());
-        assert!(!monitor.is_loading());
+        assert!(!monitor.is_loading() && monitor.has_loaded());
         assert!(discover_port_drivers().len() < 2000);
     }
 

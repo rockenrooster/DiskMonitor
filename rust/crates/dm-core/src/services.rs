@@ -142,6 +142,11 @@ impl AppServices {
         *self.watched_scan_finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(callback));
     }
 
+    /// True once the events of the past are in the list (demo data always is).
+    pub fn history_loaded(&self) -> bool {
+        self.demo_mode || self.monitor.has_loaded()
+    }
+
     pub fn settings(&self) -> std::sync::RwLockReadGuard<'_, AppSettings> {
         self.settings.read().unwrap_or_else(|e| e.into_inner())
     }

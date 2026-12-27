@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use dm_core::drives::DriveSnapshot;
+use dm_core::events::store::EventRef;
 use dm_core::events::{DiskEvent, ErrorKind};
 use dm_core::{format, priority, strings};
 use windows_sys::Win32::Foundation::{HWND, POINT};
@@ -45,12 +46,26 @@ pub fn open_event_viewer(item: &DiskEvent) {
     }
 }
 
+/// The texts of the open event, broken into lines. A long message takes a while to break, so it is done
+/// once and not at every step of scrolling.
+struct Wrapped {
+    event: EventRef,
+    width: i32,
+    dpi: u32,
+    title: Vec<String>,
+    blocks: Vec<Block>,
+}
+
 struct Block {
     label: &'static str,
-    top: f32,
-    lines: usize,
+    lines: Vec<String>,
     mono: bool,
-    text: String,
+}
+
+impl Block {
+    fn is_message(&self) -> bool {
+        self.label == strings::EVENT_MESSAGE
+    }
 }
 
 pub struct EventDrawer {
@@ -67,10 +82,13 @@ pub struct EventDrawer {
     group: RefCell<Option<Rc<EventGroup>>>,
     drives: RefCell<std::sync::Arc<DriveSnapshot>>,
     scroll: Cell<i32>,
+    wheel: win::Remainder,
     content_height: Cell<i32>,
     device_link: Cell<RectF>,
     device_hover: Cell<bool>,
-    blocks: RefCell<Vec<Block>>,
+    wrapped: RefCell<Option<Rc<Wrapped>>>,
+    /// Where each block of the texts starts, from the top of the content.
+    block_tops: RefCell<Vec<f32>>,
     pub on_close: Handler,
     pub on_primary: GroupHandler,
     pub on_more: PointHandler,
@@ -119,10 +137,12 @@ impl EventDrawer {
             group: RefCell::new(None),
             drives: RefCell::new(std::sync::Arc::new(DriveSnapshot::default())),
             scroll: Cell::new(0),
+            wheel: win::Remainder::default(),
             content_height: Cell::new(0),
             device_link: Cell::new(RectF::default()),
             device_hover: Cell::new(false),
-            blocks: RefCell::new(Vec::new()),
+            wrapped: RefCell::new(None),
+            block_tops: RefCell::new(Vec::new()),
             on_close: Handler::default(),
             on_primary: RefCell::new(None),
             on_more: RefCell::new(None),
@@ -248,6 +268,28 @@ impl EventDrawer {
     fn mono(item: &DiskEvent) -> bool {
         matches!(item.provider.as_str(), "Chkdsk" | "Microsoft-Windows-Chkdsk" | "Wininit" | "Microsoft-Windows-Wininit")
     }
+
+    /// The texts of `event` for a content `width`.
+    fn wrapped(&self, event: &EventRef, width: i32) -> Rc<Wrapped> {
+        let k = &self.base.kit;
+        let dpi = k.dpi();
+        if let Some(known) = self.wrapped.borrow().as_ref().filter(|w| std::sync::Arc::ptr_eq(&w.event, event) && w.width == width && w.dpi == dpi) {
+            return known.clone();
+        }
+        let body = k.font(FontRole::Body);
+        let mut blocks: Vec<Block> = [(strings::WHAT_THIS_MEANS, &event.explanation), (strings::WHY_IT_MATTERS_LABEL, &event.why_it_matters), (strings::WHAT_YOU_CAN_DO, &event.advice)]
+            .into_iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(label, text)| Block { label, lines: draw::wrap(text, &body, width), mono: false })
+            .collect();
+        let mono = Self::mono(event);
+        let message_font = k.font(if mono { FontRole::Mono } else { FontRole::Body });
+        blocks.push(Block { label: strings::EVENT_MESSAGE, lines: draw::wrap(&event.message, &message_font, width - k.s(16)), mono });
+        let title = draw::wrap(&event.title, &k.font(FontRole::Subtitle), width - k.s(36));
+        let wrapped = Rc::new(Wrapped { event: event.clone(), width, dpi, title, blocks });
+        *self.wrapped.borrow_mut() = Some(wrapped.clone());
+        wrapped
+    }
 }
 
 impl KitControl for EventDrawer {
@@ -256,7 +298,6 @@ impl KitControl for EventDrawer {
     }
 
     fn on_layout(&self) {
-        self.blocks.borrow_mut().clear();
         let k = &self.base.kit;
         let width_all = k.width();
         let Some(group) = self.group.borrow().clone() else {
@@ -265,15 +306,13 @@ impl KitControl for EventDrawer {
         if width_all <= 0 {
             return;
         }
-        let item = group.latest();
         let pad = k.s(20);
         let width = width_all - 2 * pad;
         let scroll = self.scroll.get();
         let mut y = pad - scroll;
         self.close.kit().set_bounds(width_all - pad - k.s(28), y - k.s(4), k.s(28), k.s(28));
-        let subtitle = k.font(FontRole::Subtitle);
-        let title_lines = draw::wrap(&item.title, &subtitle, width - k.s(36)).len().min(2) as i32;
-        y += title_lines * k.s(24) + k.s(4);
+        let wrapped = self.wrapped(&group.events[0], width);
+        y += wrapped.title.len().min(2) as i32 * k.s(24) + k.s(4);
         y += k.s(18) + k.s(18) + k.s(16);
 
         let mut x = pad;
@@ -291,22 +330,13 @@ impl KitControl for EventDrawer {
         y += k.s(32) + k.s(20);
         y += k.s(20) + k.s(20);
 
-        let body = k.font(FontRole::Body);
-        let mut blocks = Vec::new();
-        for (label, text) in [(strings::WHAT_THIS_MEANS, &item.explanation), (strings::WHY_IT_MATTERS_LABEL, &item.why_it_matters), (strings::WHAT_YOU_CAN_DO, &item.advice)] {
-            if text.is_empty() {
-                continue;
-            }
-            let lines = draw::wrap(text, &body, width).len();
-            blocks.push(Block { label, top: (y + scroll) as f32, lines, mono: false, text: text.clone() });
-            y += k.s(16) + k.s(4) + lines as i32 * k.s(20) + k.s(16);
+        let mut tops = Vec::with_capacity(wrapped.blocks.len());
+        for block in &wrapped.blocks {
+            tops.push((y + scroll) as f32);
+            let inset = if block.is_message() { k.s(16) } else { 0 };
+            y += k.s(16) + k.s(4) + inset + block.lines.len() as i32 * k.s(if block.mono { 16 } else { 20 }) + k.s(16);
         }
-        let mono = Self::mono(item);
-        let message_font = k.font(if mono { FontRole::Mono } else { FontRole::Body });
-        let message_lines = draw::wrap(&item.message, &message_font, width - k.s(16)).len().max(1);
-        blocks.push(Block { label: strings::EVENT_MESSAGE, top: (y + scroll) as f32, lines: message_lines, mono, text: item.message.clone() });
-        y += k.s(16) + k.s(4) + k.s(16) + message_lines as i32 * k.s(if mono { 16 } else { 20 }) + k.s(16);
-        *self.blocks.borrow_mut() = blocks;
+        *self.block_tops.borrow_mut() = tops;
 
         if self.history.kit.visible() {
             self.history.kit.set_bounds(pad, y, width, k.s(36));
@@ -350,11 +380,11 @@ impl KitControl for EventDrawer {
         let padf = pad as f32;
         let mut y = (pad - scroll) as f32;
         let subtitle = k.font(FontRole::Subtitle);
-        let title = draw::wrap(&item.title, &subtitle, width - k.s(36));
-        for (i, line) in title.iter().take(2).enumerate() {
+        let wrapped = self.wrapped(&group.events[0], width);
+        for (i, line) in wrapped.title.iter().take(2).enumerate() {
             draw::text_max(g, line, &subtitle, padf, y + 12.0 * s + i as f32 * 24.0 * s, t.text, width - k.s(36));
         }
-        y += title.len().min(2) as f32 * 24.0 * s + 4.0 * s;
+        y += wrapped.title.len().min(2) as f32 * 24.0 * s + 4.0 * s;
         let caption = k.font(FontRole::Caption);
         let device = if item.device_text.is_empty() { strings::kind_name(item.kind).to_string() } else { item.device_text.clone() };
         let link = item.disk_number.is_some_and(|disk| self.drives.borrow().find_disk(disk).is_some());
@@ -380,19 +410,19 @@ impl KitControl for EventDrawer {
         badges::pill(g, x, y, strings::kind_name(item.kind), Level::Neutral, dpi, false);
 
         let body = k.font(FontRole::Body);
-        for block in self.blocks.borrow().iter() {
-            let by = block.top - scroll as f32;
+        for (block, top) in wrapped.blocks.iter().zip(self.block_tops.borrow().iter()) {
+            let by = top - scroll as f32;
             draw::text(g, block.label, &caption, padf, by + 8.0 * s, t.text2);
-            if block.label == strings::EVENT_MESSAGE {
+            if block.is_message() {
                 let font = k.font(if block.mono { FontRole::Mono } else { FontRole::Body });
                 let line_height = k.s(if block.mono { 16 } else { 20 });
-                let inset = RectF::new(padf, by + 20.0 * s, width as f32, (block.lines as i32 * line_height) as f32 + 16.0 * s);
+                let inset = RectF::new(padf, by + 20.0 * s, width as f32, (block.lines.len() as i32 * line_height) as f32 + 16.0 * s);
                 draw::fill_rounded(g, inset, 4.0 * s, t.bg);
-                for (i, line) in draw::wrap(&block.text, &font, width - k.s(16)).iter().enumerate() {
+                for (i, line) in block.lines.iter().enumerate() {
                     draw::text_max(g, line, &font, padf + 8.0 * s, inset.y + 8.0 * s + (i as i32 * line_height) as f32 + line_height as f32 / 2.0, t.text, width - k.s(16));
                 }
             } else {
-                for (i, line) in draw::wrap(&block.text, &body, width).iter().enumerate() {
+                for (i, line) in block.lines.iter().enumerate() {
                     draw::text_max(g, line, &body, padf, by + 20.0 * s + i as f32 * 20.0 * s + 10.0 * s, t.text, width);
                 }
             }
@@ -430,8 +460,24 @@ impl KitControl for EventDrawer {
         lists::scrollbar(g, RectF::new(0.0, 0.0, width_all as f32, height_all as f32), height_all as f32, self.content_height.get() as f32, scroll as f32, false, dpi);
     }
 
+    fn on_reveal(&self, inner: HWND) {
+        let k = &self.base.kit;
+        let b = win::bounds_within(inner, k.hwnd());
+        self.scroll_to(control::reveal_target(self.scroll.get(), k.height(), b.top, b.bottom, k.s(16)));
+    }
+
+    fn on_scroll_key(&self, vk: u32) -> bool {
+        let k = &self.base.kit;
+        let target = control::scroll_target(vk, self.scroll.get(), k.height(), self.content_height.get(), k.s(40));
+        if let Some(target) = target {
+            self.scroll_to(target);
+        }
+        target.is_some()
+    }
+
     fn on_mouse_wheel(&self, delta: i32) -> bool {
-        self.scroll_to(self.scroll.get() - delta / 120 * self.base.kit.s(48));
+        let k = &self.base.kit;
+        self.scroll_to(self.scroll.get() + self.wheel.take_whole(-win::wheel_distance(delta, k.s(40), k.height())));
         true
     }
 

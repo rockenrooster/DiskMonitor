@@ -166,9 +166,16 @@ pub fn create(key: &'static str, services: &Arc<AppServices>, nav: &Nav, parent:
 
 /// Opens a link, setting or folder through the shell, at normal priority (the user sees it).
 pub fn open(target: &str) {
-    if let Err(error) = dm_core::priority::normal(|| dm_core::win::shell::shell_execute(target, None, None)) {
+    try_open(target);
+}
+
+/// Like [`open`]; false when nothing opened.
+pub fn try_open(target: &str) -> bool {
+    let result = dm_core::priority::normal(|| dm_core::win::shell::shell_execute(target, None, None));
+    if let Err(error) = &result {
         dm_core::errlog::write("Open", &error.to_string());
     }
+    result.is_ok()
 }
 
 /// Repaints a window and everything inside it (C#'s Invalidate(true)).
@@ -510,8 +517,7 @@ impl KitControl for TargetCard {
             whole();
             return;
         }
-        let (sx, sy) = win::cursor_pos();
-        let (x, y) = win::screen_to_client(self.kit.hwnd(), sx, sy);
+        let (x, y) = self.kit.click_point();
         let index = self.index_at(x, y);
         if index >= 0 {
             self.run(index);

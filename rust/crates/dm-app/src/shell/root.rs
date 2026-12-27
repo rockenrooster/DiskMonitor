@@ -362,6 +362,11 @@ impl KitControl for ShellRoot {
         &self.kit
     }
 
+    /// With the focus on the navigation or the toolbar it is the page that scrolls.
+    fn on_scroll_key(&self, vk: u32) -> bool {
+        self.viewport.on_scroll_key(vk)
+    }
+
     fn on_layout(&self) {
         let k = &self.kit;
         let (width, height) = (k.width(), k.height());
@@ -616,6 +621,7 @@ pub struct PageViewport {
     dragging: Cell<bool>,
     drag_start: Cell<i32>,
     drag_scroll: Cell<i32>,
+    wheel: win::Remainder,
     pub content_width: Cell<i32>,
 }
 
@@ -630,6 +636,7 @@ impl PageViewport {
             dragging: Cell::new(false),
             drag_start: Cell::new(0),
             drag_scroll: Cell::new(0),
+            wheel: win::Remainder::default(),
             content_width: Cell::new(0),
         })
     }
@@ -696,8 +703,23 @@ impl KitControl for PageViewport {
         &self.kit
     }
 
+    fn on_reveal(&self, inner: HWND) {
+        let k = &self.kit;
+        let b = win::bounds_within(inner, k.hwnd());
+        self.scroll_by(control::reveal_target(self.scroll.get(), k.height(), b.top, b.bottom, k.s(16)) - self.scroll.get());
+    }
+
+    fn on_scroll_key(&self, vk: u32) -> bool {
+        let k = &self.kit;
+        let target = control::scroll_target(vk, self.scroll.get(), k.height(), self.content_height.get(), k.s(40));
+        if let Some(target) = target {
+            self.scroll_by(target - self.scroll.get());
+        }
+        target.is_some()
+    }
+
     fn on_mouse_wheel(&self, delta: i32) -> bool {
-        self.scroll_by(-delta / 120 * self.kit.s(48));
+        self.scroll_by(self.wheel.take_whole(-win::wheel_distance(delta, self.kit.s(40), self.kit.height())));
         true
     }
 

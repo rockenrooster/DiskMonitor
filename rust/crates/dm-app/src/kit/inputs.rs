@@ -12,6 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::buttons::{Handler, client_rect};
 use super::control::{self, Kit, KitControl, preview};
+use super::lists;
 use super::popups::{self, Popup, PopupContent};
 use crate::ui::draw;
 use crate::ui::gdip::{Graphics, RectF};
@@ -38,6 +39,8 @@ pub struct TextBox {
     hovered: Cell<bool>,
     inset: Cell<bool>,
     placeholder: RefCell<String>,
+    /// A screen reader asked about the EDIT, so its name is attached.
+    annotated: Cell<bool>,
     brush: Cell<(HBRUSH, u32)>,
     debounce: Cell<usize>,
     /// Raised on every change of the text.
@@ -59,6 +62,7 @@ impl TextBox {
             hovered: Cell::new(false),
             inset: Cell::new(false),
             placeholder: RefCell::new(String::new()),
+            annotated: Cell::new(false),
             brush: Cell::new((std::ptr::null_mut(), 0)),
             debounce: Cell::new(0),
             on_text_changed: Handler::default(),
@@ -94,7 +98,6 @@ impl TextBox {
         unsafe { SetWindowSubclass(edit, Some(edit_proc), 1, weak as usize) };
         self.apply_font();
         self.apply_theme();
-        self.annotate_edit();
         self.on_layout();
         self.sync_edit_visibility();
     }
@@ -131,6 +134,9 @@ impl TextBox {
 
     /// Screen readers name the edit by the box's accessible name, or its placeholder.
     fn annotate_edit(&self) {
+        if !self.annotated.get() {
+            return;
+        }
         let name = self.kit.accessible_name();
         let name = if name.is_empty() { self.placeholder.borrow().clone() } else { name };
         crate::ui::access::annotate(self.edit.get(), crate::ui::access::role::TEXT, &name, None, None, false, true);
@@ -202,6 +208,8 @@ impl TextBox {
         let edit = self.edit.get();
         let show_placeholder = self.text_length() == 0 && !win::has_focus(edit) && !self.placeholder.borrow().is_empty();
         win::set_visible(edit, !show_placeholder || self.kit.preview() != preview::NONE);
+        // Tab does not reach a hidden EDIT: the frame stands in for it, and passes the focus on.
+        self.kit.set_tab_stop(show_placeholder);
         self.kit.invalidate();
     }
 
@@ -275,6 +283,13 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 && owner.on_inner_key_down(wparam as u32)
             {
                 return 0;
+            }
+        }
+        WM_GETOBJECT => {
+            if let Some(owner) = &owner
+                && !owner.annotated.replace(true)
+            {
+                owner.annotate_edit();
             }
         }
         WM_CHAR if wparam == 0x1B || (wparam == 0x0D && owner.as_ref().is_some_and(|o| o.on_enter.is_set())) => return 0,
@@ -654,6 +669,57 @@ impl KitControl for DropDown {
     }
 }
 
+/// The rows of a drop-down list that show at a time: at most ten, the others by scrolling. In device
+/// pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Rows {
+    count: usize,
+    shown: usize,
+    height: f32,
+}
+
+impl Rows {
+    const MOST: usize = 10;
+    const FEWEST: usize = 3;
+
+    /// As many of `count` rows as fit below the box, or above it when more fit there (then `true`). The
+    /// room is what the rows can take of the screen.
+    fn fitting(count: usize, below: i32, above: i32, height: f32) -> (Rows, bool) {
+        let wanted = count.min(Self::MOST);
+        let fit = |room: i32| (room.max(0) as f32 / height) as usize;
+        let up = fit(below) < wanted && fit(above) > fit(below);
+        let shown = wanted.min(fit(if up { above } else { below }).max(Self::FEWEST));
+        (Rows { count, shown, height }, up)
+    }
+
+    fn viewport(&self) -> f32 {
+        self.shown as f32 * self.height
+    }
+
+    fn content(&self) -> f32 {
+        self.count as f32 * self.height
+    }
+
+    fn scroll(&self) -> bool {
+        self.count > self.shown
+    }
+
+    fn clamp(&self, offset: f32) -> f32 {
+        offset.clamp(0.0, self.content() - self.viewport())
+    }
+
+    /// The offset that shows a row in the middle.
+    fn centred(&self, index: usize) -> f32 {
+        self.clamp((index as f32 - (self.shown / 2) as f32) * self.height)
+    }
+
+    /// The offset nearest to `offset` that shows the whole row.
+    fn revealing(&self, index: usize, offset: f32) -> f32 {
+        let top = index as f32 * self.height;
+        self.clamp(offset.min(top).max(top + self.height - self.viewport()))
+    }
+}
+
 /// The drop-down list: opens 4 px below, Raised, Stroke, radius 8, shadow, 4 px padding, 32 px
 /// items. The current item is Selected with an Accent bar, BodyStrong and a check. Type-ahead selects.
 pub struct DropDownList {
@@ -661,7 +727,13 @@ pub struct DropDownList {
     items: Vec<String>,
     width: i32,
     current: Cell<usize>,
+    /// The highlighted item, by the pointer or the keyboard.
     hover: Cell<i32>,
+    rows: Cell<Rows>,
+    scroll: Cell<f32>,
+    bar_hover: Cell<bool>,
+    /// Where the thumb was grabbed: the pointer's y and the scroll offset then.
+    drag: Cell<Option<(i32, f32)>>,
     typed: RefCell<String>,
     typed_at: Cell<u64>,
     closing: Cell<bool>,
@@ -671,12 +743,17 @@ pub struct DropDownList {
 
 impl DropDownList {
     pub fn new(items: Vec<String>, current: usize, width: i32, dpi: u32) -> Rc<DropDownList> {
+        let height = theme::sf(dpi, 32.0);
         let list = Rc::new(DropDownList {
             popup: Popup::new(true, false),
+            rows: Cell::new(Rows { count: items.len(), shown: items.len().min(Rows::MOST), height }),
             items,
             width,
             current: Cell::new(current),
             hover: Cell::new(-1),
+            scroll: Cell::new(0.0),
+            bar_hover: Cell::new(false),
+            drag: Cell::new(None),
             typed: RefCell::new(String::new()),
             typed_at: Cell::new(0),
             closing: Cell::new(false),
@@ -687,43 +764,46 @@ impl DropDownList {
         list
     }
 
-    /// Opens below the owner (or above it when there is no room); `owner_top` is the owner's top edge.
+    /// Opens below the owner, or above it when more rows fit there; `owner_top` is the owner's top edge.
     pub fn open(self: &Rc<Self>, x: i32, y: i32, owner_top: i32, owner: HWND) {
         popups::create_popup(self, owner);
         let screen = popups::work_area(x, y);
-        let (_, height) = self.surface_size();
-        let y = if y + height > screen.bottom { owner_top - height - self.popup.s(4) } else { y };
+        let padding = self.popup.s(8);
+        let above = owner_top - self.popup.s(4);
+        let (rows, up) = Rows::fitting(self.items.len(), screen.bottom - y - padding, above - screen.top - padding, self.rows.get().height);
+        self.rows.set(rows);
+        self.scroll.set(rows.centred(self.current.get()));
+        let y = if up { above - self.surface_size().1 } else { y };
         popups::set_surface_location(self.as_ref(), x, y);
         popups::show(self.as_ref());
         unsafe { SetForegroundWindow(self.popup.hwnd()) };
         win::focus(self.popup.hwnd());
     }
 
-    /// Paints the list surface; used by the popup and the harness.
-    pub fn paint_list(g: &mut Graphics, bounds: RECT, items: &[String], current: usize, hover: i32, dpi: u32) {
-        let t = theme::tokens();
-        let s = dpi as f32 / 96.0;
-        let b = rectf(bounds);
-        for (i, label) in items.iter().enumerate() {
-            let item = RectF::new(b.x + 4.0 * s, b.y + 4.0 * s + i as f32 * 32.0 * s, b.w - 8.0 * s, 32.0 * s);
-            let selected = i == current;
-            if selected {
-                draw::fill_rounded(g, item, 4.0 * s, t.selected);
-                draw::fill_rounded(g, RectF::new(item.x, item.y + 8.0 * s, 3.0 * s, 16.0 * s), 1.5 * s, t.accent);
-                draw::icon(g, IconName::Check, b.right() - 30.0 * s, item.y + 8.0 * s, 16, dpi, t.on_selected);
-            } else if i as i32 == hover {
-                draw::fill_rounded(g, item, 4.0 * s, t.hover);
-                draw::fill_rounded(g, RectF::new(item.x, item.y + 8.0 * s, 3.0 * s, 16.0 * s), 1.5 * s, t.stroke_strong);
-            }
-            let font = theme::font(if selected { FontRole::BodyStrong } else { FontRole::Body }, dpi);
-            draw::text_max(g, label, &font, item.x + 12.0 * s, item.y + 16.0 * s, if selected { t.on_selected } else { t.text }, (item.w - 46.0 * s) as i32);
-        }
+    fn scale(&self) -> f32 {
+        self.popup.dpi.get() as f32 / 96.0
+    }
+
+    /// The strip at the right edge that belongs to the scroll bar.
+    fn on_bar(&self, x: i32) -> bool {
+        self.rows.get().scroll() && x >= self.width - self.popup.s(16)
     }
 
     fn index_at(&self, x: i32, y: i32) -> i32 {
-        let s = self.popup.dpi.get() as f32 / 96.0;
-        let index = ((y as f32 - 4.0 * s) / (32.0 * s)).floor() as i32;
-        if x >= 0 && x < self.width && index >= 0 && (index as usize) < self.items.len() { index } else { -1 }
+        let rows = self.rows.get();
+        let y = y as f32 - 4.0 * self.scale();
+        if x < 0 || x >= self.width || self.on_bar(x) || y < 0.0 || y >= rows.viewport() {
+            return -1;
+        }
+        let index = ((y + self.scroll.get()) / rows.height) as usize;
+        if index < rows.count { index as i32 } else { -1 }
+    }
+
+    /// Highlights an item and brings it into view.
+    fn highlight(&self, index: i32) {
+        self.hover.set(index);
+        self.scroll.set(self.rows.get().revealing(index.max(0) as usize, self.scroll.get()));
+        self.rerender();
     }
 
     fn close(&self) {
@@ -758,25 +838,95 @@ impl PopupContent for DropDownList {
     }
 
     fn surface_size(&self) -> (i32, i32) {
-        (self.width, self.popup.s(8) + self.items.len() as i32 * self.popup.s(32))
+        (self.width, self.popup.s(8) + self.rows.get().shown as i32 * self.popup.s(32))
     }
 
     fn paint_surface(&self, g: &mut Graphics, width: i32, height: i32) {
-        DropDownList::paint_list(g, RECT { left: 0, top: 0, right: width, bottom: height }, &self.items, self.current.get(), self.hover.get(), self.popup.dpi.get());
+        let t = theme::tokens();
+        let dpi = self.popup.dpi.get();
+        let s = self.scale();
+        let rows = self.rows.get();
+        let offset = self.scroll.get().round();
+        let (w, h) = (width as f32, height as f32);
+        if rows.scroll() {
+            g.set_clip(RectF::new(0.0, 4.0 * s, w, h - 8.0 * s));
+        }
+        for (i, label) in self.items.iter().enumerate() {
+            let item = RectF::new(4.0 * s, 4.0 * s + i as f32 * rows.height - offset, w - 8.0 * s, rows.height);
+            if !g.shows(item) {
+                continue;
+            }
+            let selected = i == self.current.get();
+            if selected {
+                draw::fill_rounded(g, item, 4.0 * s, t.selected);
+                draw::fill_rounded(g, RectF::new(item.x, item.y + 8.0 * s, 3.0 * s, 16.0 * s), 1.5 * s, t.accent);
+                draw::icon(g, IconName::Check, w - 30.0 * s, item.y + 8.0 * s, 16, dpi, t.on_selected);
+            } else if i as i32 == self.hover.get() {
+                draw::fill_rounded(g, item, 4.0 * s, t.hover);
+                draw::fill_rounded(g, RectF::new(item.x, item.y + 8.0 * s, 3.0 * s, 16.0 * s), 1.5 * s, t.stroke_strong);
+            }
+            let font = theme::font(if selected { FontRole::BodyStrong } else { FontRole::Body }, dpi);
+            draw::text_max(g, label, &font, item.x + 12.0 * s, item.y + 16.0 * s, if selected { t.on_selected } else { t.text }, (item.w - 46.0 * s) as i32);
+        }
+        if rows.scroll() {
+            g.reset_clip();
+            let wide = self.bar_hover.get() || self.drag.get().is_some();
+            lists::scrollbar(g, RectF::new(0.0, 0.0, w, h), rows.viewport(), rows.content(), offset, wide, dpi);
+        }
     }
 
     fn on_mouse_move(&self, x: i32, y: i32) {
+        let rows = self.rows.get();
+        if let Some((from, offset)) = self.drag.get() {
+            let track = RectF::new(0.0, 0.0, self.width as f32, self.surface_size().1 as f32);
+            let thumb = lists::scroll_thumb(track, rows.viewport(), rows.content(), offset, true, self.popup.dpi.get());
+            let way = track.h - 8.0 * self.scale() - thumb.h;
+            let moved = if way > 0.0 { (y - from) as f32 * (rows.content() - rows.viewport()) / way } else { 0.0 };
+            if self.scroll.replace(rows.clamp(offset + moved)) != self.scroll.get() {
+                self.rerender();
+            }
+            return;
+        }
         let index = self.index_at(x, y);
-        if index != self.hover.get() {
-            self.hover.set(index);
+        let bar = self.on_bar(x);
+        if (self.hover.replace(index), self.bar_hover.replace(bar)) != (index, bar) {
             self.rerender();
         }
     }
 
+    fn on_mouse_down(&self, x: i32, y: i32) {
+        if self.on_bar(x) {
+            win::capture(self.popup.hwnd());
+            self.drag.set(Some((y, self.scroll.get())));
+        }
+    }
+
     fn on_mouse_up(&self, x: i32, y: i32) {
+        if self.drag.take().is_some() {
+            win::release_capture();
+            self.on_mouse_move(x, y);
+            self.rerender();
+            return;
+        }
         let index = self.index_at(x, y);
         if index >= 0 {
             self.choose(index as usize);
+        }
+    }
+
+    fn on_mouse_leave(&self) {
+        if self.bar_hover.replace(false) {
+            self.rerender();
+        }
+    }
+
+    fn on_mouse_wheel(&self, delta: i32, x: i32, y: i32) {
+        let rows = self.rows.get();
+        if rows.scroll() && self.drag.get().is_none() {
+            let line = rows.height as i32;
+            self.scroll.set(rows.clamp(self.scroll.get() - win::wheel_distance(delta, line, rows.viewport() as i32)));
+            self.hover.set(self.index_at(x, y));
+            self.rerender();
         }
     }
 
@@ -796,27 +946,18 @@ impl PopupContent for DropDownList {
     }
 
     fn on_key_down(&self, vk: u32) -> bool {
-        let count = self.items.len() as i32;
+        let last = self.items.len() as i32 - 1;
+        let page = self.rows.get().shown as i32;
         let base = if self.hover.get() >= 0 { self.hover.get() } else { self.current.get() as i32 };
         match vk as u16 {
             VK_ESCAPE => self.close(),
             VK_RETURN | VK_SPACE => self.choose(base.max(0) as usize),
-            VK_UP => {
-                self.hover.set((base - 1).max(0));
-                self.rerender();
-            }
-            VK_DOWN => {
-                self.hover.set((base + 1).min(count - 1));
-                self.rerender();
-            }
-            VK_HOME => {
-                self.hover.set(0);
-                self.rerender();
-            }
-            VK_END => {
-                self.hover.set(count - 1);
-                self.rerender();
-            }
+            VK_UP => self.highlight((base - 1).max(0)),
+            VK_DOWN => self.highlight((base + 1).min(last)),
+            VK_PRIOR => self.highlight((base - page).max(0)),
+            VK_NEXT => self.highlight((base + page).min(last)),
+            VK_HOME => self.highlight(0),
+            VK_END => self.highlight(last),
             _ => return false,
         }
         true
@@ -835,8 +976,7 @@ impl PopupContent for DropDownList {
         self.typed_at.set(now);
         let typed = self.typed.borrow().to_lowercase();
         if let Some(index) = self.items.iter().position(|item| item.to_lowercase().starts_with(&typed)) {
-            self.hover.set(index as i32);
-            self.rerender();
+            self.highlight(index as i32);
         }
         true
     }
@@ -917,5 +1057,34 @@ impl KitControl for TextView {
         if !brush.is_null() {
             unsafe { DeleteObject(brush) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_list_shows_the_rows_that_fit() {
+        let fitting = |count: usize, below: i32, above: i32| {
+            let (rows, up) = Rows::fitting(count, below, above, 32.0);
+            (rows.shown, up)
+        };
+        assert_eq!(fitting(48, 1000, 400), (10, false));
+        assert_eq!((fitting(4, 128, 900), fitting(4, 127, 900)), ((4, false), (4, true)), "above when it does not fit below");
+        assert_eq!((fitting(48, 200, 330), fitting(48, 200, 150)), ((10, true), (6, false)), "where more rows fit");
+        assert_eq!((fitting(48, -40, 60), fitting(2, 0, 0)), ((3, true), (2, false)), "never fewer than three, if there are so many");
+    }
+
+    #[test]
+    fn scrolling_keeps_the_highlighted_row_in_view() {
+        let rows = Rows { count: 48, shown: 10, height: 32.0 };
+        let first = |offset: f32| offset / 32.0;
+        assert_eq!((first(rows.centred(20)), first(rows.centred(2)), first(rows.centred(47))), (15.0, 0.0, 38.0));
+        assert_eq!((first(rows.revealing(20, 480.0)), first(rows.revealing(25, 480.0)), first(rows.revealing(14, 480.0))), (15.0, 16.0, 14.0));
+        assert_eq!(first(rows.revealing(47, 0.0)), 38.0);
+        assert_eq!(rows.revealing(15, 490.0), 480.0, "a row that is cut off counts as out of view");
+        let short = Rows { count: 4, shown: 4, height: 32.0 };
+        assert!(!short.scroll() && short.centred(3) == 0.0 && short.revealing(3, 0.0) == 0.0 && short.clamp(50.0) == 0.0);
     }
 }

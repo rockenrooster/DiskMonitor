@@ -9,7 +9,9 @@ use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_RETURN, VK_SPACE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_APPS, VK_END, VK_F10, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN, VK_SHIFT, VK_SPACE,
+};
 use windows_sys::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -60,6 +62,10 @@ pub struct Kit {
     tracking: Cell<bool>,
     mouse_down: Cell<bool>,
     last_click: Cell<(u32, i32, i32)>,
+    /// Where the click that is being handled happened.
+    click_point: Cell<(i32, i32)>,
+    /// A screen reader or another client asked about the window, so its name and role are attached.
+    annotated: Cell<bool>,
     /// The disabled child under the pointer, whose tooltip this window shows.
     disabled_child: Cell<HWND>,
 }
@@ -80,6 +86,8 @@ impl Kit {
             tracking: Cell::new(false),
             mouse_down: Cell::new(false),
             last_click: Cell::new((0, 0, 0)),
+            click_point: Cell::new((0, 0)),
+            annotated: Cell::new(false),
             disabled_child: Cell::new(std::ptr::null_mut()),
         }
     }
@@ -248,6 +256,11 @@ impl Kit {
         self.preview.get() & preview::DISABLED != 0 || !self.enabled()
     }
 
+    /// Where the mouse click that raised `on_click` happened. The pointer itself may have moved on.
+    pub fn click_point(&self) -> (i32, i32) {
+        self.click_point.get()
+    }
+
     /// Invalidates the control and the parent's area around it, where its focus ring is drawn.
     pub fn invalidate_ring(&self) {
         self.invalidate();
@@ -324,6 +337,12 @@ pub trait KitControl: 'static {
     fn hover_text(&self) -> Option<String> {
         self.kit().tooltip.borrow().clone()
     }
+    /// The keyboard moved the focus to a window inside this one (see [`Wnd::reveal`]).
+    fn on_reveal(&self, _inner: HWND) {}
+    /// A scrolling key that nothing inside used (see [`Wnd::scroll_key`]).
+    fn on_scroll_key(&self, _vk: u32) -> bool {
+        false
+    }
     /// Whether Space and Enter click the control (composite controls handle keys themselves).
     fn activates_on_keys(&self) -> bool {
         true
@@ -368,7 +387,6 @@ pub fn create<T: KitControl>(control: &Rc<T>, parent: HWND, x: i32, y: i32, widt
     let handler: Rc<dyn Wnd> = control.clone();
     let hwnd = win::create_child(parent, handler, x, y, width, height);
     control.kit().hwnd.set(hwnd);
-    annotate(control.as_ref());
     hwnd
 }
 
@@ -377,11 +395,11 @@ pub fn create_hidden<T: KitControl>(control: &Rc<T>, parent: HWND) -> HWND {
     let handler: Rc<dyn Wnd> = control.clone();
     let hwnd = win::create(win::KIT_CLASS, 0, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, parent, 0, 0, 0, 0, "", handler);
     control.kit().hwnd.set(hwnd);
-    annotate(control.as_ref());
     hwnd
 }
 
-/// Gives the control's window its accessible role, name and state.
+/// Gives the control's window its accessible role, name and state. Not before somebody asks: attaching
+/// them takes longer than everything else about creating a control.
 fn annotate<T: KitControl + ?Sized>(control: &T) {
     if let Some(role) = control.accessible_role() {
         let kit = control.kit();
@@ -527,11 +545,18 @@ impl<T: KitControl> Wnd for T {
                 Some(0)
             }
             WM_APP_ACCESS => {
-                annotate(self);
+                if kit.annotated.get() {
+                    annotate(self);
+                }
                 crate::ui::access::changed(hwnd, wparam != 0);
                 Some(0)
             }
-            WM_GETOBJECT if self.accessible_role().is_some() => crate::ui::access::get_object(hwnd, wparam, lparam as i32),
+            WM_GETOBJECT if self.accessible_role().is_some() => {
+                if !kit.annotated.replace(true) {
+                    annotate(self);
+                }
+                crate::ui::access::get_object(hwnd, wparam, lparam as i32)
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = win::point_of(lparam);
                 if !kit.tracking.get() {
@@ -619,6 +644,7 @@ impl<T: KitControl> Wnd for T {
                 let (w, h) = win::client_size(hwnd);
                 let inside = x >= 0 && y >= 0 && x < w && y < h;
                 if was_down && inside && kit.interactive && kit.enabled() {
+                    kit.click_point.set((x, y));
                     self.on_click();
                 }
                 if kit.pressed.replace(false) {
@@ -651,8 +677,10 @@ impl<T: KitControl> Wnd for T {
                     self.on_click();
                     return Some(0);
                 }
-                None
+                (matches!(vk as u16, VK_PRIOR | VK_NEXT | VK_HOME | VK_END) && scroll_around(hwnd, vk)).then_some(0)
             }
+            // The menu key of keyboards without one.
+            WM_SYSKEYDOWN if wparam as u16 == VK_F10 && unsafe { GetKeyState(VK_SHIFT as i32) } < 0 && self.on_key_down(VK_APPS as u32) => Some(0),
             WM_CHAR => {
                 if self.on_char(wparam as u32) {
                     Some(0)
@@ -662,7 +690,7 @@ impl<T: KitControl> Wnd for T {
                 }
             }
             WM_SETFOCUS | WM_KILLFOCUS => {
-                if self.accessible_checked().is_some() {
+                if kit.annotated.get() && self.accessible_checked().is_some() {
                     annotate(self);
                 }
                 kit.invalidate_ring();
@@ -715,6 +743,14 @@ impl<T: KitControl> Wnd for T {
 
     fn tooltip(&self) -> Option<String> {
         self.hover_text()
+    }
+
+    fn reveal(&self, inner: HWND) {
+        self.on_reveal(inner);
+    }
+
+    fn scroll_key(&self, vk: u32) -> bool {
+        self.on_scroll_key(vk)
     }
 }
 
@@ -772,6 +808,41 @@ fn tab_stops(root: HWND, into: &mut Vec<HWND>) {
     }
 }
 
+/// The handlers of a window and of all windows around it, from the inside out.
+fn outward(hwnd: HWND) -> impl Iterator<Item = Rc<dyn Wnd>> {
+    std::iter::successors(Some(hwnd).filter(|h| !h.is_null()), |&h| Some(win::parent(h)).filter(|p| !p.is_null())).filter_map(win::handler)
+}
+
+/// Gives a scrolling key to the nearest window that scrolls by it.
+fn scroll_around(hwnd: HWND, vk: u32) -> bool {
+    outward(hwnd).any(|window| window.scroll_key(vk))
+}
+
+/// Where a view `height` tall on `content` scrolls to from `offset` by a key; Page Up and Page Down keep
+/// a `line` of what was in view.
+pub fn scroll_target(vk: u32, offset: i32, height: i32, content: i32, line: i32) -> Option<i32> {
+    let page = (height - line).max(line);
+    let target = match vk as u16 {
+        VK_PRIOR => offset - page,
+        VK_NEXT => offset + page,
+        VK_HOME => 0,
+        VK_END => content,
+        _ => return None,
+    };
+    Some(target.clamp(0, (content - height).max(0)))
+}
+
+/// Where a view `height` tall scrolls to from `offset` so that what lies at `top` to `bottom` (as it is
+/// shown now) is in view with `margin` to spare; its top, when it is taller than the view.
+pub fn reveal_target(offset: i32, height: i32, top: i32, bottom: i32, margin: i32) -> i32 {
+    let (top, bottom) = (top - margin, bottom + margin);
+    if top < 0 || bottom - top > height {
+        offset + top
+    } else {
+        offset + (bottom - height).max(0)
+    }
+}
+
 /// Moves the focus to the next (or previous) tab stop in the window that has the focus.
 pub fn tab(root: HWND, backwards: bool) -> bool {
     let mut stops = Vec::new();
@@ -788,5 +859,28 @@ pub fn tab(root: HWND, backwards: bool) -> bool {
         (None, true) => stops.len() - 1,
     };
     win::focus(stops[next]);
+    outward(stops[next]).for_each(|window| window.reveal(stops[next]));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_DOWN;
+
+    #[test]
+    fn keys_scroll_a_view_within_its_content() {
+        let to = |vk: u16, offset: i32| scroll_target(vk as u32, offset, 500, 1800, 40);
+        assert_eq!((to(VK_NEXT, 0), to(VK_PRIOR, 460), to(VK_NEXT, 1200)), (Some(460), Some(0), Some(1300)));
+        assert_eq!((to(VK_HOME, 700), to(VK_END, 0), to(VK_DOWN, 0)), (Some(0), Some(1300), None));
+        assert_eq!(scroll_target(VK_END as u32, 0, 500, 300, 40), Some(0), "nothing to scroll");
+    }
+
+    #[test]
+    fn the_focus_is_brought_into_view() {
+        let to = |top: i32, bottom: i32| reveal_target(200, 500, top, bottom, 16);
+        assert_eq!((to(100, 140), to(16, 484)), (200, 200), "in view already");
+        assert_eq!((to(-30, 10), to(490, 530)), (154, 246));
+        assert_eq!((to(300, 900), to(-100, 900)), (484, 84), "of something taller the top");
+    }
 }

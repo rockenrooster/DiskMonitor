@@ -39,6 +39,13 @@ pub fn card(g: &mut Graphics, r: RectF, title: Option<&str>, dpi: u32, hover: bo
     }
 }
 
+/// The width an info bar has for its text.
+fn info_bar_room(width: f32, action: Option<&str>, dpi: u32, right_reserve: f32) -> i32 {
+    let s = dpi as f32 / 96.0;
+    let action = action.filter(|a| !a.is_empty()).map_or(0.0, |a| draw::text_width(a, &theme::font(FontRole::BodyStrong, dpi)) as f32 + 16.0 * s);
+    (width - 56.0 * s - right_reserve - action).max(1.0) as i32
+}
+
 /// Info bar: radius 4, the level's Pill fill, a 3 px Fill bar on the left, a 16 px shape at +14, text
 /// Body at +40, an optional action in BodyStrong Accent with a 1 px underline, 16 px from the right.
 /// Returns the action's bounds (empty when there is none).
@@ -56,7 +63,6 @@ pub fn info_bar(g: &mut Graphics, r: RectF, level: Level, text: &str, action: Op
     draw::severity(g, shown, r.x + 14.0 * s, r.y + (r.h - 16.0 * s) / 2.0, 16, dpi, shape, pill);
     let center_y = r.y + r.h / 2.0;
     let mut action_bounds = RectF::default();
-    let mut text_right = r.right() - 16.0 * s - right_reserve;
     if let Some(action) = action.filter(|a| !a.is_empty()) {
         let strong = theme::font(FontRole::BodyStrong, dpi);
         let width = draw::text_width(action, &strong) as f32;
@@ -66,9 +72,8 @@ pub fn info_bar(g: &mut Graphics, r: RectF, level: Level, text: &str, action: Op
         let underline = (center_y + 9.0 * s).floor() + 0.5;
         draw::line(g, color, s, x, underline, x + width, underline);
         action_bounds = RectF::new(x - 4.0 * s, r.y, width + 8.0 * s, r.h);
-        text_right = x - 16.0 * s;
     }
-    draw::text_max(g, text, &theme::font(FontRole::Body, dpi), r.x + 40.0 * s, center_y, t.text, (text_right - r.x - 40.0 * s).max(1.0) as i32);
+    draw::text_max(g, text, &theme::font(FontRole::Body, dpi), r.x + 40.0 * s, center_y, t.text, info_bar_room(r.w, action, dpi, right_reserve));
     action_bounds
 }
 
@@ -186,6 +191,11 @@ impl InfoBar {
         self.kit.notify_access(false);
         self.kit.invalidate();
     }
+
+    /// The room for the dismiss button.
+    fn right_reserve(&self) -> f32 {
+        if self.dismissible.get() { self.kit.s(36) as f32 } else { 0.0 }
+    }
 }
 
 impl KitControl for InfoBar {
@@ -206,10 +216,9 @@ impl KitControl for InfoBar {
 
     fn paint(&self, g: &mut Graphics) {
         let dpi = self.kit.dpi();
-        let reserve = if self.dismissible.get() { self.kit.s(36) as f32 } else { 0.0 };
         let has_action = self.action_text.borrow().is_some();
         let focus = self.kit.show_focus() && has_action;
-        let action = info_bar(g, self.kit.client(), self.level.get(), &self.text.borrow(), self.action_text.borrow().as_deref(), dpi, self.action_hover.get() || focus, reserve);
+        let action = info_bar(g, self.kit.client(), self.level.get(), &self.text.borrow(), self.action_text.borrow().as_deref(), dpi, self.action_hover.get() || focus, self.right_reserve());
         self.action.set(action);
         if self.dismissible.get() {
             let (w, h) = (self.kit.width(), self.kit.height());
@@ -222,16 +231,25 @@ impl KitControl for InfoBar {
     }
 
     fn on_click(&self) {
-        let (sx, sy) = win::cursor_pos();
-        let (x, y) = win::screen_to_client(self.kit.hwnd(), sx, sy);
-        let inside = self.kit.client().contains(x as f32, y as f32);
-        if self.dismissible.get() && x >= self.kit.width() - self.kit.s(44) && inside {
+        let (x, y) = self.kit.click_point();
+        if self.dismissible.get() && x >= self.kit.width() - self.kit.s(44) {
             self.on_dismissed.fire();
-            return;
-        }
-        if self.action_text.borrow().is_some() && (self.action.get().contains(x as f32, y as f32) || !inside) {
+        } else if self.action_text.borrow().is_some() && self.action.get().contains(x as f32, y as f32) {
             self.on_action.fire();
         }
+    }
+
+    /// The keys are handled in `on_key_down`: a click needs a place.
+    fn activates_on_keys(&self) -> bool {
+        false
+    }
+
+    /// The whole text, when the bar has no room for it.
+    fn hover_text(&self) -> Option<String> {
+        let dpi = self.kit.dpi();
+        let text = self.text.borrow();
+        let room = info_bar_room(self.kit.width() as f32, self.action_text.borrow().as_deref(), dpi, self.right_reserve());
+        (draw::text_width(&text, &theme::font(FontRole::Body, dpi)) > room).then(|| text.clone())
     }
 
     fn on_key_down(&self, vk: u32) -> bool {

@@ -52,6 +52,14 @@ pub trait Wnd {
     fn tooltip(&self) -> Option<String> {
         None
     }
+
+    /// The keyboard moved the focus to a window inside this one: a window that scrolls shows it.
+    fn reveal(&self, _inner: HWND) {}
+
+    /// Page Up, Page Down, Home or End that nothing inside this window used. True when it scrolls by them.
+    fn scroll_key(&self, _vk: u32) -> bool {
+        false
+    }
 }
 
 pub fn instance() -> windows_sys::Win32::Foundation::HINSTANCE {
@@ -201,6 +209,33 @@ pub fn hiword(value: usize) -> i32 {
     ((value >> 16) & 0xFFFF) as u16 as i16 as i32
 }
 
+/// The number of lines that stands for "one screen at a time" (WHEEL_PAGESCROLL).
+const WHEEL_PAGESCROLL: u32 = u32::MAX;
+
+/// How far a wheel message scrolls, in device pixels (positive is up). A notch, 120, is as many lines as
+/// the user chose in Windows, or a page; touchpads send many small parts of one.
+pub fn wheel_distance(delta: i32, line: i32, page: i32) -> f32 {
+    let mut lines = 3u32;
+    unsafe { SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, (&raw mut lines).cast(), 0) };
+    notches(delta, lines, line, page)
+}
+
+/// What whole pixels leave over, kept for the next wheel message: a slow touchpad scrolls too.
+#[derive(Default)]
+pub struct Remainder(Cell<f32>);
+
+impl Remainder {
+    pub fn take_whole(&self, distance: f32) -> i32 {
+        let distance = self.0.get() + distance;
+        self.0.set(distance.fract());
+        distance.trunc() as i32
+    }
+}
+
+fn notches(delta: i32, lines: u32, line: i32, page: i32) -> f32 {
+    delta as f32 / 120.0 * if lines == WHEEL_PAGESCROLL { page as f32 } else { lines as f32 * line as f32 }
+}
+
 /// The mouse position in a mouse message's LPARAM.
 pub fn point_of(lparam: LPARAM) -> (i32, i32) {
     (loword(lparam as usize), hiword(lparam as usize))
@@ -332,6 +367,16 @@ pub fn cursor_pos() -> (i32, i32) {
     let mut point = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut point) };
     (point.x, point.y)
+}
+
+/// Where a window inside `outer` lies in its client area.
+pub fn bounds_within(inner: HWND, outer: HWND) -> RECT {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe {
+        GetWindowRect(inner, &mut rect);
+        MapWindowPoints(std::ptr::null_mut(), outer, (&raw mut rect).cast(), 2);
+    }
+    rect
 }
 
 pub fn screen_to_client(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
@@ -488,9 +533,10 @@ thread_local! {
     static CLOCK: Instant = Instant::now();
 }
 
-/// Milliseconds since the app started; animations derive their phase from it.
+/// Milliseconds since the app started; animations derive their phase from it. It stands still while the
+/// clock is pinned, so that a render comes out the same every time.
 pub fn now_ms() -> u64 {
-    CLOCK.with(|c| c.elapsed().as_millis() as u64)
+    if dm_core::time::is_pinned() { 400 } else { CLOCK.with(|c| c.elapsed().as_millis() as u64) }
 }
 
 /// Registers an animation tick under `key` (one shared 16 ms timer runs while any is registered).
@@ -522,5 +568,21 @@ pub fn stop_animation(key: usize) {
     if empty {
         let id = ANIMATION_TIMER.with(|t| t.replace(0));
         kill_timer(id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notch_is_what_the_user_chose() {
+        assert_eq!((notches(120, 3, 40, 700), notches(-240, 1, 44, 700)), (120.0, -88.0));
+        assert_eq!(notches(-120, WHEEL_PAGESCROLL, 40, 700), -700.0);
+        assert_eq!(notches(120, 0, 40, 700), 0.0);
+        assert_eq!((0..24).map(|_| notches(-5, 3, 40, 700)).sum::<f32>(), -120.0, "a touchpad's small steps add up to a notch");
+        let rest = Remainder::default();
+        assert_eq!((0..100).map(|_| rest.take_whole(0.25)).sum::<i32>(), 25);
+        assert_eq!((0..100).map(|_| rest.take_whole(-0.75)).sum::<i32>(), -75);
     }
 }

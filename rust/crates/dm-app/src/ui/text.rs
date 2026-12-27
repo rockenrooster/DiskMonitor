@@ -1,6 +1,8 @@
 //! Text with GDI, as WinForms' TextRenderer drew it: fonts created in pixels from the type tokens,
 //! single lines positioned by their vertical centre, measured with DrawTextEx.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::RECT;
@@ -26,6 +28,8 @@ pub struct Font {
 
 impl Drop for Font {
     fn drop(&mut self) {
+        // Another font may get the same handle.
+        let _ = MEASURED.try_with(|known| known.borrow_mut().remove(&(self.hfont as usize)));
         unsafe { DeleteObject(self.hfont) };
     }
 }
@@ -136,11 +140,40 @@ thread_local! {
     };
 }
 
+thread_local! {
+    /// The sizes of texts by font. Every layout measures the same words again, and there are several
+    /// for each thing that changes on a page.
+    static MEASURED: RefCell<HashMap<usize, HashMap<String, (i32, i32)>>> = RefCell::new(HashMap::new());
+}
+
+/// Known sizes per font at most, and the longest text (in bytes) that is worth keeping.
+const MAX_MEASURED: usize = 4096;
+const MAX_MEASURED_LENGTH: usize = 200;
+
 /// Width and height of one line of text (TextRenderer.MeasureText without padding); zero for "".
 pub fn measure(text: &str, font: &Font) -> (i32, i32) {
     if text.is_empty() {
         return (0, 0);
     }
+    if text.len() > MAX_MEASURED_LENGTH {
+        return measure_now(text, font);
+    }
+    MEASURED.with(|known| {
+        let mut known = known.borrow_mut();
+        let sizes = known.entry(font.hfont as usize).or_default();
+        if let Some(&size) = sizes.get(text) {
+            return size;
+        }
+        if sizes.len() >= MAX_MEASURED {
+            sizes.clear();
+        }
+        let size = measure_now(text, font);
+        sizes.insert(text.to_string(), size);
+        size
+    })
+}
+
+fn measure_now(text: &str, font: &Font) -> (i32, i32) {
     MEASURE_DC.with(|&dc| unsafe {
         let old = SelectObject(dc, font.hfont);
         let wide: Vec<u16> = text.encode_utf16().collect();
@@ -212,7 +245,8 @@ pub fn draw_right(g: &Graphics, text: &str, font: &Font, right_x: f32, center_y:
     draw(g, text, font, right_x - w as f32, center_y, color, None);
 }
 
-/// Breaks text into lines that fit `width`, at spaces (Draw.Wrap).
+/// Breaks text into lines that fit `width`, at spaces (Draw.Wrap). A word that is wider than a line, such
+/// as a path or a GUID, goes on in the next one.
 pub fn wrap(text: &str, font: &Font, width_limit: i32) -> Vec<String> {
     let mut lines = Vec::new();
     for paragraph in text.replace("\r\n", "\n").split('\n') {
@@ -224,8 +258,82 @@ pub fn wrap(text: &str, font: &Font, width_limit: i32) -> Vec<String> {
             } else {
                 current = candidate;
             }
+            while width(&current, font) > width_limit
+                && let Some(at) = last_fitting(&current, font, width_limit)
+            {
+                let rest = current.split_off(at);
+                lines.push(std::mem::replace(&mut current, rest));
+            }
         }
         lines.push(current);
     }
     lines
+}
+
+/// The end of the longest start of `text` that fits, at least one character. `None` when the text has
+/// only one.
+fn last_fitting(text: &str, font: &Font, width_limit: i32) -> Option<usize> {
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).skip(1).collect();
+    let fitting = ends.partition_point(|&end| width(&text[..end], font) <= width_limit);
+    ends.get(fitting.saturating_sub(1)).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Breaking at spaces only, as it was.
+    fn wrap_at_spaces(text: &str, font: &Font, width_limit: i32) -> Vec<String> {
+        let mut lines = Vec::new();
+        for paragraph in text.replace("\r\n", "\n").split('\n') {
+            let mut current = String::new();
+            for word in paragraph.split(' ') {
+                let candidate = if current.is_empty() { word.to_string() } else { format!("{current} {word}") };
+                if !current.is_empty() && width(&candidate, font) > width_limit {
+                    lines.push(std::mem::replace(&mut current, word.to_string()));
+                } else {
+                    current = candidate;
+                }
+            }
+            lines.push(current);
+        }
+        lines
+    }
+
+    #[test]
+    fn a_known_size_is_the_size() {
+        crate::ui::gdip::startup();
+        let known = |font: &Font| MEASURED.with(|known| known.borrow().get(&(font.hfont as usize)).map_or(0, HashMap::len));
+        let (small, large) = (Font::new("Segoe UI", 12.0), Font::new("Segoe UI", 24.0));
+        for text in ["Disk 0", "不良ブロック", "Disk 0"] {
+            assert_eq!((measure(text, &small), measure(text, &large)), (measure_now(text, &small), measure_now(text, &large)));
+        }
+        assert!(width("Disk 0", &small) < width("Disk 0", &large));
+        assert_eq!((known(&small), known(&large)), (2, 2));
+        measure(&"x".repeat(MAX_MEASURED_LENGTH + 1), &small);
+        assert_eq!(known(&small), 2, "a long text is not kept");
+        for i in 0..MAX_MEASURED {
+            measure(&i.to_string(), &small);
+        }
+        assert!(known(&small) <= MAX_MEASURED);
+        let handle = small.hfont as usize;
+        drop(small);
+        assert!(MEASURED.with(|known| !known.borrow().contains_key(&handle)), "the next font with this handle starts afresh");
+    }
+
+    #[test]
+    fn lines_break_at_spaces_and_only_long_words_elsewhere() {
+        crate::ui::gdip::startup();
+        let font = Font::new("Segoe UI", 14.0);
+        let prose = "The driver detected a controller error.\r\n\r\n  Indented, with  two spaces.\nSecond paragraph that is long enough to need more than one line of text.";
+        for limit in [120, 260, 900] {
+            assert_eq!(wrap(prose, &font, limit), wrap_at_spaces(prose, &font, limit));
+        }
+        let path = r"\\?\Volume{5e1f7a20-0b6c-4d6d-9c1e-3a5f0c2d7b11}\Users\山田太郎\Документы\report.docx";
+        let lines = wrap(&format!("The file {path} is damaged."), &font, 150);
+        assert!(lines.len() > 4 && lines.iter().all(|line| !line.is_empty() && width(line, &font) <= 150), "{lines:?}");
+        assert_eq!(lines[0], "The file");
+        assert_eq!(lines.concat(), format!("The file{path}is damaged."), "nothing is lost, and the text goes on behind the path");
+        assert_eq!(wrap("山田", &font, 1), ["山", "田"], "a line has at least one character");
+    }
 }

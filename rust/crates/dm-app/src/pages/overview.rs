@@ -106,12 +106,12 @@ impl ViewModel {
         }
     }
 
-    fn build(services: &AppServices, history_loaded: bool, startup_enabled: bool, toast_setting: ToastSetting) -> ViewModel {
+    fn build(services: &AppServices, startup_enabled: bool, toast_setting: ToastSetting) -> ViewModel {
         let now = time::now();
         let events = services.events.snapshot();
         let unread = services.events.unread();
         let drives = services.drives.current();
-        let loading = !history_loaded && services.monitor.is_loading();
+        let loading = !services.history_loaded();
         let days = services.settings().history_days;
 
         let count = |f: &dyn Fn(HealthStatus) -> bool| drives.disks.iter().filter(|d| f(d.health)).count() as i64;
@@ -276,7 +276,6 @@ pub struct OverviewPage {
     recent: Rc<TargetCard>,
     step_buttons: RefCell<Vec<Rc<Button>>>,
     model: RefCell<Rc<ViewModel>>,
-    history_loaded: Cell<bool>,
     startup_enabled: Cell<bool>,
     toast_setting: Cell<ToastSetting>,
     /// The CHKDSK run the model knows of.
@@ -313,7 +312,6 @@ impl OverviewPage {
             recent: card(strings::CARD_RECENT_EVENTS),
             step_buttons: RefCell::new(Vec::new()),
             model: RefCell::new(Rc::new(ViewModel::empty())),
-            history_loaded: Cell::new(false),
             startup_enabled: Cell::new(true),
             toast_setting: Cell::new(ToastSetting::Enabled),
             run_mark: Cell::new((0, false)),
@@ -407,27 +405,53 @@ impl OverviewPage {
         }
     }
 
+    /// One button per step. They stay when the steps are worked out again, which happens at every
+    /// event and drive check: a new button would take the keyboard focus from the user.
     fn sync_step_buttons(&self) {
-        for button in self.step_buttons.borrow_mut().drain(..) {
+        let model = self.model();
+        let extra: Vec<Rc<Button>> = {
+            let mut buttons = self.step_buttons.borrow_mut();
+            let keep = buttons.len().min(model.steps.len());
+            buttons.split_off(keep)
+        };
+        for button in extra {
             crate::ui::win::destroy(button.kit().hwnd());
         }
-        let model = self.model();
-        let mut buttons = Vec::new();
         for (i, step) in model.steps.iter().enumerate() {
+            let existing = self.step_buttons.borrow().get(i).cloned();
+            if let Some(button) = existing {
+                button.set_text(&step.button);
+                continue;
+            }
             let button = Button::new(&step.button, if i == 0 { ButtonVariant::Primary } else { ButtonVariant::Secondary });
             button.set_compact(true);
             button.kit().set_backdrop(control::surface);
             let me = self.me.clone();
-            let step = step.clone();
             button.on_click.set(move || {
-                if let Some(page) = me.upgrade() {
-                    page.run_step(&step);
+                if let Some(page) = me.upgrade()
+                    && let Some(step) = page.model().steps.get(i)
+                {
+                    page.run_step(step);
                 }
             });
             control::create(&button, self.steps.kit_ref().hwnd(), 0, 0, 0, 0);
-            buttons.push(button);
+            self.step_buttons.borrow_mut().push(button);
         }
-        *self.step_buttons.borrow_mut() = buttons;
+    }
+
+    /// Screen readers hear what the cards and tiles show, not only what they are called.
+    fn sync_names(&self) {
+        let model = self.model();
+        if model.loading {
+            return;
+        }
+        self.drives_card.kit_ref().set_accessible_name(&strings::drives_card_name(model.healthy, model.reporting));
+        self.events_card.kit_ref().set_accessible_name(&strings::events_card_name(model.unread_attention));
+        self.check_card.kit_ref().set_accessible_name(&strings::check_disk_card_name(model.last_scan.as_deref()));
+        for (tile, tier) in self.tiles.iter().zip(Tier::DESCENDING) {
+            let count = |counts: &HashMap<Tier, i64>| counts.get(&tier).copied().unwrap_or(0);
+            tile.kit_ref().set_accessible_name(&strings::tile_name(tier, count(&model.unread_by_tier), count(&model.last24_by_tier)));
+        }
     }
 
     fn layout_step_buttons(&self) {
@@ -481,15 +505,17 @@ impl OverviewPage {
         let s = k.sc();
         let model = self.model();
         let fill = card.surface_color();
+        // In high contrast the track has the colour of OkFill.
+        let value_color = if t.is_high_contrast { t.accent } else { t.ok_fill };
         if model.loading || model.reporting == 0 {
-            graphics::donut(g, 64.0 * s, 80.0 * s, 40.0 * s, 10.0 * s, 0.0, t.ok_fill);
+            graphics::donut(g, 64.0 * s, 80.0 * s, 40.0 * s, 10.0 * s, 0.0, value_color);
             draw::text(g, strings::DASH, &k.font(FontRole::Metric), 124.0 * s, 62.0 * s, t.text);
             if !model.loading {
                 draw::text_max(g, strings::DRIVES_NONE_REPORT, &k.font(FontRole::Caption), 124.0 * s, 92.0 * s, t.text2, (card.kit_ref().width() as f32 - 140.0 * s) as i32);
             }
             return;
         }
-        graphics::donut(g, 64.0 * s, 80.0 * s, 40.0 * s, 10.0 * s, model.healthy as f64 / model.reporting as f64, t.ok_fill);
+        graphics::donut(g, 64.0 * s, 80.0 * s, 40.0 * s, 10.0 * s, model.healthy as f64 / model.reporting as f64, value_color);
         draw::severity(g, Level::Ok, 54.0 * s, 70.0 * s, 20, k.dpi(), t.ok_text, fill);
         let metric = k.font(FontRole::Metric);
         let number = strings::drives_of_healthy(model.healthy, model.reporting);
@@ -557,12 +583,22 @@ impl OverviewPage {
         let body = k.font(FontRole::Body);
         let card_width = card.kit_ref().width() as f32;
         let width = (card_width - 80.0 * s) as i32;
-        draw::text(g, strings::CHECK_DISK_LAST, &label, 16.0 * s, 52.0 * s, t.text3);
-        draw::text_max(g, model.last_scan.as_deref().unwrap_or(strings::CHECK_DISK_NEVER_SCANNED), &body, 64.0 * s, 52.0 * s, t.text, width);
-        let line = (86.0 * s).floor() + 0.5;
+        // A card narrower than 320 px has the second part of each value on a line of its own.
+        let narrow = card_width < 320.0 * s;
+        let (last_y, line_y, next_y) = if narrow { (48.0, 82.0, 100.0) } else { (52.0, 86.0, 112.0) };
+        let value = |g: &mut Graphics, text: &str, y: f32| match text.split_once(strings::SEPARATOR).filter(|_| narrow) {
+            Some((first, second)) => {
+                draw::text_max(g, first, &body, 64.0 * s, y * s, t.text, width);
+                draw::text_max(g, second, &label, 64.0 * s, (y + 17.0) * s, t.text2, width);
+            }
+            None => draw::text_max(g, text, &body, 64.0 * s, y * s, t.text, width),
+        };
+        draw::text(g, strings::CHECK_DISK_LAST, &label, 16.0 * s, last_y * s, t.text3);
+        value(g, model.last_scan.as_deref().unwrap_or(strings::CHECK_DISK_NEVER_SCANNED), last_y);
+        let line = (line_y * s).floor() + 0.5;
         draw::line(g, t.stroke, s, 16.0 * s, line, card_width - 16.0 * s, line);
-        draw::text(g, strings::CHECK_DISK_NEXT, &label, 16.0 * s, 112.0 * s, t.text3);
-        draw::text_max(g, model.next_scan.as_deref().unwrap_or(strings::CHECK_DISK_NO_ROUTINE), &body, 64.0 * s, 112.0 * s, t.text, width);
+        draw::text(g, strings::CHECK_DISK_NEXT, &label, 16.0 * s, next_y * s, t.text3);
+        value(g, model.next_scan.as_deref().unwrap_or(strings::CHECK_DISK_NO_ROUTINE), next_y);
     }
 
     fn paint_tile(&self, g: &mut Graphics, card: &TargetCard, tier: Tier) {
@@ -604,7 +640,9 @@ impl OverviewPage {
             badges::health(g, badge_x, cy - 10.0 * s, row.health, dpi);
             let bar = RectF::new(bar_left, cy - 4.0 * s, (bar_right - bar_left).max(0.0), 8.0 * s);
             let segments = graphics::severity_bar(Some(g), bar, &row.counts, dpi);
-            if segments.is_empty() {
+            if segments.is_empty() && t.is_high_contrast {
+                draw::stroke_rounded(g, bar, 2.0 * s, t.stroke, s); // filled, it would look like a drive full of events
+            } else if segments.is_empty() {
                 draw::fill_rounded(g, bar, 2.0 * s, t.stroke);
             }
             draw::text_right(g, &strings::drive_row_count(row.total), &k.font(FontRole::Body), card_width - 16.0 * s, cy, t.text2);
@@ -727,12 +765,10 @@ impl Page for OverviewPage {
         if reasons & (reason::EVENTS | reason::DRIVES | reason::MONITOR | reason::SNOOZE | reason::SETTINGS) == 0 && !run_changed {
             return;
         }
-        if !services.monitor.is_loading() {
-            self.history_loaded.set(true);
-        }
-        *self.model.borrow_mut() = Rc::new(ViewModel::build(services, self.history_loaded.get(), self.startup_enabled.get(), self.toast_setting.get()));
+        *self.model.borrow_mut() = Rc::new(ViewModel::build(services, self.startup_enabled.get(), self.toast_setting.get()));
         self.sync_info_bars();
         self.sync_step_buttons();
+        self.sync_names();
         self.base.request_layout();
         super::invalidate_all(self.k().hwnd());
     }

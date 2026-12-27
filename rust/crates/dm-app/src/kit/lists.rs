@@ -576,7 +576,7 @@ impl KitControl for VirtualList {
     }
 
     fn on_mouse_wheel(&self, delta: i32) -> bool {
-        self.scroll_by(-delta as f32 / 120.0 * self.kit.s(44) as f32 * 3.0);
+        self.scroll_by(-win::wheel_distance(delta, self.kit.s(44), self.kit.height()));
         let (sx, sy) = win::cursor_pos();
         let (_, y) = win::screen_to_client(self.kit.hwnd(), sx, sy);
         self.update_hover(y);

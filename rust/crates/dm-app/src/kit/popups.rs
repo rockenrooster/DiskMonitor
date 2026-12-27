@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::ui::draw;
-use crate::ui::gdip::{Bitmap, Color, Graphics, PIXEL_FORMAT_32BPP_PARGB, PIXEL_FORMAT_32BPP_RGB, Path, RectF};
+use crate::ui::gdip::{Bitmap, Canvas, Color, Graphics, PIXEL_FORMAT_32BPP_PARGB, PIXEL_FORMAT_32BPP_RGB, Path, RectF};
 use crate::ui::icons::add_rounded_rect;
 use crate::ui::theme::{self, FontRole};
 use crate::ui::win::{self, Wnd};
@@ -71,6 +71,8 @@ pub trait PopupContent: 'static {
     fn on_mouse_up(&self, _x: i32, _y: i32) {}
     fn on_mouse_leave(&self) {}
     fn on_mouse_hover(&self, _x: i32, _y: i32) {}
+    /// The wheel turned with the pointer at a point; see [`win::wheel_distance`].
+    fn on_mouse_wheel(&self, _delta: i32, _x: i32, _y: i32) {}
     fn on_key_down(&self, _vk: u32) -> bool {
         false
     }
@@ -133,6 +135,12 @@ impl<T: PopupContent> Wnd for PopupHost<T> {
                 content.on_mouse_up(x - margin, y - margin);
                 Some(0)
             }
+            WM_MOUSEWHEEL => {
+                let (sx, sy) = win::point_of(lparam);
+                let (x, y) = win::screen_to_client(hwnd, sx, sy);
+                content.on_mouse_wheel(win::hiword(wparam), x - margin, y - margin);
+                Some(0)
+            }
             WM_KEYDOWN => content.on_key_down(wparam as u32).then_some(0),
             WM_CHAR => content.on_char(wparam as u32).then_some(0),
             WM_ACTIVATE => {
@@ -190,7 +198,7 @@ pub fn render_surface<T: PopupContent + ?Sized>(content: &T) -> Option<Bitmap> {
         let section = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
         let previous = SelectObject(memory, section);
         {
-            let mut g = Graphics::from_hdc(memory);
+            let mut g = Graphics::on_canvas(Canvas { dc: memory, bits: bits.cast(), width, height });
             g.clear(theme::tokens().raised);
             g.prepare_shapes();
             content.paint_surface(&mut g, width, height);
