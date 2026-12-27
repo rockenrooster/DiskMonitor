@@ -273,7 +273,8 @@ pub fn wrap(text: &str, font: &Font, width_limit: i32) -> Vec<String> {
 /// The end of the longest start of `text` that fits, at least one character. `None` when the text has
 /// only one.
 fn last_fitting(text: &str, font: &Font, width_limit: i32) -> Option<usize> {
-    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).skip(1).collect();
+    // A line holds no more characters than pixels; what lies behind need not be measured.
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).skip(1).take(width_limit.max(1) as usize).collect();
     let fitting = ends.partition_point(|&end| width(&text[..end], font) <= width_limit);
     ends.get(fitting.saturating_sub(1)).copied()
 }

@@ -445,6 +445,27 @@ thread_local! {
     static BUFFER: RefCell<Option<Buffer>> = const { RefCell::new(None) };
 }
 
+impl Buffer {
+    fn new(width: i32, height: i32) -> Buffer {
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let dc = CreateCompatibleDC(screen);
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            info.bmiHeader.biWidth = width;
+            info.bmiHeader.biHeight = -height;
+            info.bmiHeader.biPlanes = 1;
+            info.bmiHeader.biBitCount = 32;
+            info.bmiHeader.biCompression = BI_RGB;
+            let mut bits = std::ptr::null_mut();
+            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            SelectObject(dc, bitmap);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            Buffer { canvas: Canvas { dc, bits: bits.cast(), width, height }, bitmap }
+        }
+    }
+}
+
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
@@ -457,43 +478,25 @@ impl Drop for Buffer {
 /// Frees what painting keeps for the next time: the buffer, which is as large as the largest control
 /// ever painted (33 MB after a maximized 4K window), and the cached shapes, shadows and fonts.
 pub fn release_paint_memory() {
-    BUFFER.with(|buffer| drop(buffer.borrow_mut().take()));
+    BUFFER.set(None);
     draw::release();
     theme::release_fonts();
 }
 
 /// Runs `paint` on a canvas of at least `width` x `height` (one buffer, grown as needed).
 pub fn with_buffer(width: i32, height: i32, paint: impl FnOnce(Canvas)) {
-    let canvas = BUFFER.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let old = slot.as_ref().map(|b| b.canvas);
-        if let Some(canvas) = old.filter(|c| c.width >= width && c.height >= height) {
-            return canvas;
+    // Taken out while it is in use: should painting ever set off another window's, that gets one of its own.
+    let buffer = match BUFFER.take() {
+        Some(kept) if kept.canvas.width >= width && kept.canvas.height >= height => kept,
+        kept => {
+            let (old_w, old_h) = kept.as_ref().map_or((1, 1), |b| (b.canvas.width, b.canvas.height));
+            drop(kept);
+            Buffer::new(width.max(old_w), height.max(old_h))
         }
-        let (old_w, old_h) = old.map_or((0, 0), |c| (c.width, c.height));
-        drop(slot.take());
-        let (w, h) = (width.max(old_w).max(1), height.max(old_h).max(1));
-        unsafe {
-            let screen = GetDC(std::ptr::null_mut());
-            let dc = CreateCompatibleDC(screen);
-            let mut info: BITMAPINFO = std::mem::zeroed();
-            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            info.bmiHeader.biWidth = w;
-            info.bmiHeader.biHeight = -h;
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            info.bmiHeader.biCompression = BI_RGB;
-            let mut bits = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-            SelectObject(dc, bitmap);
-            ReleaseDC(std::ptr::null_mut(), screen);
-            let canvas = Canvas { dc, bits: bits.cast(), width: w, height: h };
-            *slot = Some(Buffer { canvas, bitmap });
-            canvas
-        }
-    });
-    unsafe { SelectClipRgn(canvas.dc, std::ptr::null_mut()) };
-    paint(canvas);
+    };
+    unsafe { SelectClipRgn(buffer.canvas.dc, std::ptr::null_mut()) };
+    paint(buffer.canvas);
+    BUFFER.set(Some(buffer));
 }
 
 fn paint_window<T: KitControl>(control: &T, hwnd: HWND) {
